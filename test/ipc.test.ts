@@ -426,4 +426,33 @@ describe('the IPC surface', () => {
     expect(primed).toEqual(['acc_test'])
     expect(saved[0]?.mirrors?.[0]?.drivePath).toBe('Documents')
   })
+
+  it('forwards override-guard without a mirror name to sync all mirrors with overrideGuard', async () => {
+    const seen: Array<[string, string | undefined, { overrideGuard?: boolean } | undefined]> = []
+    const deps = stubDeps()
+    deps.runner.syncNow = async (
+      accountId: string,
+      mirrorName?: string,
+      options?: { overrideGuard?: boolean },
+    ) => {
+      seen.push([accountId, mirrorName, options])
+      return {
+        startedAt: '',
+        finishedAt: '',
+        uploaded: 0,
+        updated: 0,
+        downloaded: 0,
+        trashed: 0,
+        errors: 0,
+        mirrors: [],
+        changed: [],
+        reports: [],
+      }
+    }
+    registerIpc(deps)
+
+    await handlers.get('drive-mirror:override-guard')!(null, 'acc_test')
+
+    expect(seen).toEqual([['acc_test', undefined, { overrideGuard: true }]])
+  })
 })

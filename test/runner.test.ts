@@ -435,6 +435,44 @@ describe('the sync runner', () => {
     expect(after.mirrors['Medicine']?.lastCounts['']).toBe(1)
   })
 
+  it('Sync anyway without a mirror name syncs all enabled mirrors (both guarded and normal)', async () => {
+    const box = await harness()
+    const secondRoot = await mkdtemp(join(tmpdir(), 'dm-second-'))
+    box.settings.mirrors.push({
+      name: 'Notes',
+      root: secondRoot,
+      drivePath: 'Notes',
+      enabled: true,
+    })
+    await writeFile(join(box.root, 'a.psd'), 'local bytes')
+    await writeFile(join(secondRoot, 'note.txt'), 'note bytes')
+
+    const manifest = await box.store.read()
+    manifest.mirrors['Medicine'] = {
+      root: box.root,
+      lastCounts: { '': 100 },
+      rebase: null,
+      dirs: {},
+      files: {},
+      retired: {},
+    }
+    await box.store.write(manifest)
+
+    const r = runner(box)
+    // Normal sync skips Medicine due to count-drop guard, uploads Notes.
+    const first = await r.syncNow(ACC)
+    expect(first.uploaded).toBe(1)
+    expect((await r.state(ACC)).mirrors.find((m) => m.name === 'Medicine')?.status).toBe('skipped')
+
+    // Add a new file in Notes too, then override without specifying a mirror name.
+    await writeFile(join(secondRoot, 'note2.txt'), 'note 2')
+    const overridden = await r.syncNow(ACC, undefined, { overrideGuard: true })
+    expect(overridden.uploaded).toBe(2)
+    expect(overridden.mirrors.map((m) => m.name).sort()).toEqual(['Medicine', 'Notes'])
+    const finalState = await r.state(ACC)
+    expect(finalState.mirrors.find((m) => m.name === 'Medicine')?.status).toBe('idle')
+  })
+
   it('detects a count-drop during prime before a sync runs and keeps skipped status across state polls', async () => {
     const box = await harness()
     for (let i = 0; i < 6; i += 1) {

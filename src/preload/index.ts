@@ -22,7 +22,7 @@ import type { ListSubfoldersResult } from '../main/subfolders'
 export interface DriveMirrorApi {
   getState(accountId?: string): Promise<AppState>
   syncNow(mirrorName?: string, accountId?: string): Promise<RunSummary>
-  overrideGuard(mirrorName: string, accountId?: string): Promise<RunSummary>
+  overrideGuard(mirrorName?: string, accountId?: string): Promise<RunSummary>
   rebase(mirrorName: string, accountId?: string): Promise<void>
   getSettings(): Promise<AppSettings>
   saveSettings(patch: Partial<AppSettings>): Promise<AppSettings>
@@ -101,7 +101,7 @@ const api: DriveMirrorApi = {
   getState: (accountId?: string) => ipcRenderer.invoke('drive-mirror:get-state', accountId),
   syncNow: (mirrorName?: string, accountId?: string) =>
     ipcRenderer.invoke('drive-mirror:sync-now', accountId, mirrorName),
-  overrideGuard: (mirrorName: string, accountId?: string) =>
+  overrideGuard: (mirrorName?: string, accountId?: string) =>
     ipcRenderer.invoke('drive-mirror:override-guard', accountId, mirrorName),
   rebase: (mirrorName: string, accountId?: string) =>
     ipcRenderer.invoke('drive-mirror:rebase', accountId, mirrorName),

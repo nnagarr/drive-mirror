@@ -290,12 +290,13 @@ export function App(): JSX.Element {
   )
 
   /**
-   * Approve a tripped guard for one folder and sync it anyway.
+   * Approve a tripped guard and sync anyway.
    *
-   * A folder that is not tripping a guard has no override to reach, so the
-   * button does not appear for it.
+   * When `name` is omitted (Home banner), every enabled mirror runs with
+   * the count-drop guard bypassed; when `name` is given (folder drawer),
+   * only that mirror runs.
    */
-  const overrideSync = useCallback(async (name: string) => {
+  const overrideSync = useCallback(async (name?: string) => {
     setError(null)
     try {
       const result = await window.driveMirror.overrideGuard(name)

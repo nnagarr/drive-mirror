@@ -41,7 +41,7 @@ interface OverviewProps {
   onAddFolder: () => void
   onPauseResume?: (name: string, enabled: boolean) => void
   /** Approves a tripped guard for one folder and syncs it anyway. */
-  onOverride?: (name: string) => void
+  onOverride?: (name?: string) => void
   onSortOrderChange?: (order: FolderSortOrder) => void
 }
 
@@ -181,7 +181,7 @@ export function Overview({
         verdict={v}
         onPrimary={handlePrimary}
         onSecondary={handleSecondary}
-        onOverride={overrideTarget && onOverride ? () => onOverride(overrideTarget) : undefined}
+        onOverride={overrideTarget && onOverride ? () => onOverride() : undefined}
       />
 
       {mirrors.length > 0 && (

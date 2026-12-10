@@ -4,7 +4,7 @@ import { rowStatus, folderNeedsYou } from '../../status'
 import { relativeTime } from '../../format'
 
 /** One folder row: name + path, status dot + label, last sync,
- * file count, and the action column (Review or Change). */
+ * file count, and the action column (Review or Edit). */
 interface FolderRowProps {
   mirror: MirrorCard
   /** Runs (or reviews) this folder now. */
@@ -86,7 +86,7 @@ export function FolderRow({ mirror, onSync, onEdit, onPauseResume }: FolderRowPr
           {isSyncing ? 'Syncing…' : needsYou ? 'Review' : isPaused ? 'Resume' : 'Sync this folder'}
         </button>
         <button type="button" className="button button--quiet" onClick={() => void onEdit(mirror.name)}>
-          Change
+          Edit
         </button>
       </div>
     </div>

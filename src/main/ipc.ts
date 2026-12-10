@@ -223,7 +223,7 @@ export function registerIpc(deps: IpcDeps): void {
 
   ipcMain.handle(
     'drive-mirror:override-guard',
-    async (_event, accountId: string | undefined, mirrorName: string) => {
+    async (_event, accountId: string | undefined, mirrorName?: string) => {
       const id = await accountOf(accountId)
       if (!id) return noAccountSummary()
       return deps.runner.syncNow(id, mirrorName, { overrideGuard: true })
