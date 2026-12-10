@@ -1283,3 +1283,146 @@ describe('bringing a restored file back', () => {
     expect(result.ok).toBe(false)
   })
 })
+
+describe('syncing state, lock liveness, error reporting, and journal recovery', () => {
+  it('marks a previously skipped mirror as syncing while an override sync is running and clears its note', async () => {
+    const box = await harness()
+    for (let i = 0; i < 6; i += 1) {
+      await writeFile(join(box.root, `f${i}.psd`), 'local bytes')
+    }
+    const r = runner(box)
+    await r.syncNow(ACC)
+
+    // Delete all files to trip count-drop.
+    for (let i = 0; i < 6; i += 1) {
+      await rm(join(box.root, `f${i}.psd`))
+    }
+    await r.syncNow(ACC)
+    expect((await r.state(ACC)).mirrors[0]?.status).toBe('skipped')
+
+    // Recreate a file and override, pausing inside listChildren to inspect live state.
+    await writeFile(join(box.root, 'new.psd'), 'local bytes')
+    let releaseList!: () => void
+    const listGate = new Promise<void>((resolve) => {
+      releaseList = resolve
+    })
+    const origList = box.client.listChildren.bind(box.client)
+    box.client.listChildren = async (id: string) => {
+      await listGate
+      return origList(id)
+    }
+
+    const running = r.syncNow(ACC, 'Medicine', { overrideGuard: true })
+    // Wait a tick for evaluateLocalGuards + syncing state transition.
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const midState = await r.state(ACC)
+    expect(midState.running).toBe(true)
+    expect(midState.mirrors[0]?.status).toBe('syncing')
+    expect(midState.mirrors[0]?.note).toBeUndefined()
+    expect(midState.mirrors[0]?.canOverride).toBeUndefined()
+
+    releaseList()
+    await running
+    const endState = await r.state(ACC)
+    expect(endState.running).toBe(false)
+    expect(endState.mirrors[0]?.status).toBe('idle')
+  })
+
+  it('clears mirror syncing status even if listChildren throws mid-run', async () => {
+    const box = await harness()
+    await writeFile(join(box.root, 'a.psd'), 'local bytes')
+    box.client.listChildren = async () => {
+      throw new Error('network down')
+    }
+    const r = runner(box)
+    await expect(r.syncNow(ACC)).rejects.toThrow('network down')
+
+    const st = await r.state(ACC)
+    expect(st.running).toBe(false)
+    expect(st.mirrors[0]?.status).not.toBe('syncing')
+  })
+
+  it('records per-file errors in RunSummary reports and logs', async () => {
+    const box = await harness()
+    await writeFile(join(box.root, 'bad.psd'), 'local bytes')
+    box.client.failOn('createFile', 'upload timeout', 'bad.psd')
+
+    const summary = await runner(box).syncNow(ACC)
+
+    expect(summary.errors).toBe(1)
+    expect(summary.reports.some((rep) => rep.relPath === 'bad.psd' && rep.message.includes('upload timeout'))).toBe(true)
+    expect(box.logs.some((line) => line.includes('bad.psd') && line.includes('upload timeout'))).toBe(true)
+  })
+
+  it('does not steal a lock older than six hours when the holding process is alive', async () => {
+    const box = await harness()
+    await writeFile(box.lockPath, String(process.pid))
+    const old = new Date(Date.now() - 7 * 60 * 60 * 1000)
+    await utimes(box.lockPath, old, old)
+
+    expect(await acquireSyncLock(box.lockPath, new Date())).toBe(false)
+    await releaseSyncLock(box.lockPath)
+  })
+
+  it('replays journal entries from an interrupted run so deleted files are trashed instead of re-downloaded', async () => {
+    const box = await harness()
+    await writeFile(join(box.root, 'a.psd'), 'local bytes')
+    await writeFile(join(box.root, 'b.psd'), 'local bytes')
+
+    // Simulate a.psd uploaded and journaled before a crash (manifest.json not yet checkpointed).
+    const aRes = await box.client.createFile(
+      'a.psd',
+      MIRROR_FOLDER_ID,
+      (await import('node:stream')).Readable.from([Buffer.from('local bytes')]),
+      { md5: '25a6760d18fb08594c05f4627f818eb4', size: 11 },
+    )
+    const base = await box.store.read()
+    base.mirrors['Medicine'] = {
+      root: box.root,
+      driveFolderId: MIRROR_FOLDER_ID,
+      lastCounts: {},
+      rebase: null,
+      dirs: {},
+      files: {},
+      retired: {},
+    }
+    await box.store.checkpoint(base)
+    const { statSync } = await import('node:fs')
+    const stA = statSync(join(box.root, 'a.psd'))
+    const { createHash } = await import('node:crypto')
+    const md5A = createHash('md5').update('local bytes').digest('hex')
+    await box.store.appendJournal({
+      op: 'change',
+      mirror: 'Medicine',
+      change: {
+        op: 'set-file',
+        path: 'a.psd',
+        entry: {
+          displayPath: 'a.psd',
+          driveFileId: aRes.id,
+          driveMd5: md5A,
+          driveModifiedTime: '2026-10-21T00:00:00.000Z',
+          driveMimeType: 'application/octet-stream',
+          exportMime: null,
+          localPath: 'a.psd',
+          localMd5: md5A,
+          localSize: stA.size,
+          localMtimeMs: stA.mtimeMs,
+        },
+      },
+    })
+
+    // User deletes a.psd locally while the run was interrupted.
+    await rm(join(box.root, 'a.psd'))
+
+    box.client.calls.length = 0
+    const summary = await runner(box).syncNow(ACC)
+
+    // With journal replay, a.psd is known to have been tracked and is trashed (not re-downloaded).
+    expect(summary.trashed).toBe(1)
+    expect(summary.downloaded).toBe(0)
+    expect(summary.uploaded).toBe(1)
+    expect(box.client.calls.filter((c) => c.op === 'createFile').map((c) => c.name)).toEqual(['b.psd'])
+  })
+})

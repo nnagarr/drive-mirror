@@ -329,4 +329,14 @@ describe('overridableMirror', () => {
       ),
     ).toBeNull()
   })
+
+  it('returns null while a sync is currently running', () => {
+    expect(
+      overridableMirror(
+        [card({ name: 'Docs', status: 'skipped', canOverride: true })],
+        { mirror: 'Docs', canOverride: true },
+        true,
+      ),
+    ).toBeNull()
+  })
 })

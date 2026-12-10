@@ -165,7 +165,9 @@ export function folderNeedsYou(card: MirrorCard): boolean {
 export function overridableMirror(
   mirrors: MirrorCard[],
   guard: { mirror: string; canOverride: boolean } | null,
+  running = false,
 ): string | null {
+  if (running) return null
   if (guard && guard.canOverride) return guard.mirror
   return mirrors.find((m) => m.status === 'skipped' && m.canOverride)?.name ?? null
 }

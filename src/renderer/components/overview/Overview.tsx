@@ -93,7 +93,11 @@ export function Overview({
       : activeFilter === 'paused'
         ? mirrors.filter((m) => !m.enabled)
         : mirrors
-  const overrideTarget = overridableMirror(mirrors, guard)
+  const overrideTarget = overridableMirror(
+    mirrors,
+    guard,
+    Boolean(state?.running || state?.phase === 'waiting' || state?.needsAuth),
+  )
 
   const handlePrimary = (): void => {
     switch (v.kind) {

@@ -26,7 +26,12 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { buildListQuery } from '../core/driveTree'
 import { FOLDER_MIME } from '../core/googleMime'
-import { uploadResumable } from './resumable'
+import {
+  fetchWithRetry,
+  MULTIPART_THRESHOLD,
+  uploadResumable,
+  uploadSingleRequest,
+} from './resumable'
 import type { DriveClient } from './client'
 import type { DriveNode } from '../core/types'
 
@@ -51,12 +56,6 @@ const LIST_FIELDS = 'id,name,mimeType,size,md5Checksum,modifiedTime,trashed,pare
  */
 const LIST_SELECTOR = `files(${LIST_FIELDS}),nextPageToken`
 
-/** How many times a 5xx or a network error is retried. */
-const MAX_SERVER_RETRIES = 3
-
-/** How many times a rate-limited request is retried. */
-const MAX_RATE_LIMIT_RETRIES = 5
-
 /** The shape of a file entry as Drive returns it. */
 interface DriveEntry {
   id: string
@@ -74,14 +73,6 @@ function query(params: Record<string, string>): string {
   return Object.entries(params)
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
     .join('&')
-}
-
-/** True when a 403 is the API saying "slow down". */
-function isRateLimit(status: number, body: string): boolean {
-  if (status !== 403) return false
-  return (
-    body.includes('rateLimitExceeded') || body.includes('userRateLimitExceeded')
-  )
 }
 
 /**
@@ -106,59 +97,24 @@ export function createDriveClient(
     url: string,
     init: { body?: RequestInit['body']; headers?: Record<string, string> } = {},
   ): Promise<Response> {
-    let token = await getAccessToken()
-    let refreshed = false
-    let serverRetries = 0
-    let rateLimitRetries = 0
-
-    for (;;) {
-      let response: Response
-      try {
-        response = await fetchImpl(url, {
-          method,
-          headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
-          body: init.body ?? null,
-        })
-      } catch (err) {
-        if (serverRetries >= MAX_SERVER_RETRIES) {
-          throw err
-        }
-        serverRetries += 1
-        await delay(backoffMs(serverRetries))
-        continue
-      }
-
-      if (response.status === 401) {
-        if (refreshed) {
-          throw new Error('the Drive request was refused twice with 401')
-        }
-        refreshed = true
-        token = await getAccessToken()
-        continue
-      }
-
-      if (response.status === 403 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
-        const body = await response.text()
-        if (!isRateLimit(403, body)) {
-          throw new Error(`the Drive request was refused: 403 ${body}`)
-        }
-        rateLimitRetries += 1
-        await delay(retryAfterMs(response, rateLimitRetries))
-        continue
-      }
-
-      if (response.status >= 500 && serverRetries < MAX_SERVER_RETRIES) {
-        serverRetries += 1
-        await delay(backoffMs(serverRetries))
-        continue
-      }
-
-      if (!response.ok) {
-        const body = await response.text()
-        throw new Error(`the Drive request failed: ${response.status} ${body}`)
-      }
-      return response
+    const response = await fetchWithRetry(
+      fetchImpl,
+      getAccessToken,
+      url,
+      (token) => ({
+        method,
+        headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
+        body: init.body ?? null,
+      }),
+    )
+    if (response.status === 401) {
+      throw new Error('the Drive request was refused twice with 401')
     }
+    if (!response.ok) {
+      const body = await response.text()
+      throw new Error(`the Drive request failed: ${response.status} ${body}`)
+    }
+    return response
   }
 
   /** List the children of one or more folders. */
@@ -247,14 +203,21 @@ export function createDriveClient(
       body: Readable,
       fileOpts: { md5: string; size: number; mimeType?: string },
     ): Promise<{ id: string }> {
-      const token = await getAccessToken()
-      const result = await uploadResumable(
+      const uploader =
+        fileOpts.size <= MULTIPART_THRESHOLD ? uploadSingleRequest : uploadResumable
+      const result = await uploader(
         fetchImpl,
-        token,
+        getAccessToken,
         `${baseUrl}/upload/drive/v3/files`,
         { name, parents: [parentId], mimeType: fileOpts.mimeType },
         body,
-        { md5: fileOpts.md5, size: fileOpts.size, parentId, fileName: name },
+        {
+          md5: fileOpts.md5,
+          size: fileOpts.size,
+          parentId,
+          fileName: name,
+          mimeType: fileOpts.mimeType,
+        },
       )
       if (!result.fileId) {
         throw new Error(
@@ -269,10 +232,11 @@ export function createDriveClient(
       body: Readable,
       fileOpts: { md5: string; size: number },
     ): Promise<void> {
-      const token = await getAccessToken()
-      const result = await uploadResumable(
+      const uploader =
+        fileOpts.size <= MULTIPART_THRESHOLD ? uploadSingleRequest : uploadResumable
+      const result = await uploader(
         fetchImpl,
-        token,
+        getAccessToken,
         `${baseUrl}/upload/drive/v3/files/${encodeURIComponent(fileId)}`,
         {},
         body,
@@ -370,25 +334,4 @@ function toNodeEntry(entry: DriveEntry): DriveNode['entry'] {
 /** True when the error is Drive's "no such file". */
 function isNotFound(err: unknown): boolean {
   return err instanceof Error && /failed: 404/.test(err.message)
-}
-
-/** How long to wait before retrying, with jitter. */
-function backoffMs(attempt: number): number {
-  const base = Math.min(1000 * 2 ** (attempt - 1), 15000)
-  return base + Math.floor(Math.random() * 250)
-}
-
-/** How long to wait before retrying a rate-limited request. */
-function retryAfterMs(response: Response, attempt: number): number {
-  const header = response.headers.get('retry-after')
-  if (header) {
-    const seconds = Number(header)
-    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
-  }
-  return backoffMs(attempt)
-}
-
-/** Wait, without blocking the thread's work. */
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }

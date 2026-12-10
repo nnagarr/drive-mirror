@@ -403,6 +403,78 @@ describe('resumable uploads', () => {
     const sessions = calls.filter((c) => c.method === 'POST')
     expect(sessions).toHaveLength(1)
   })
+
+  it('refreshes the token on 401 and retries transient 503 errors on chunk puts', async () => {
+    const size = 1024
+    const tokens: string[] = []
+    let tokenIndex = 0
+    let putCalls = 0
+    const { impl, calls } = stub((rec) => {
+      if (rec.method === 'POST') {
+        tokens.push(rec.headers.Authorization ?? '')
+        return new Response('', {
+          status: 200,
+          headers: { Location: 'https://upload.example/session/1' },
+        })
+      }
+      putCalls += 1
+      tokens.push(rec.headers.Authorization ?? '')
+      if (putCalls === 1) return new Response('expired', { status: 401 })
+      if (putCalls === 2) return new Response('busy', { status: 503 })
+      return json({ id: 'OK1' })
+    })
+
+    const result = await uploadResumable(
+      impl,
+      async () => {
+        tokenIndex += 1
+        return `tok-${tokenIndex}`
+      },
+      'https://upload.example/files',
+      { name: 'a.psd' },
+      Readable.from([Buffer.alloc(size, 1)]),
+      { md5: 'm1', size, parentId: 'P1', fileName: 'a.psd' },
+      'POST',
+      { retryBaseMs: 1 },
+    )
+
+    expect(result.fileId).toBe('OK1')
+    expect(putCalls).toBe(3)
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    expect(tokens[1]).toBe('Bearer tok-1')
+    expect(tokens[2]).toBe('Bearer tok-2')
+  })
+})
+
+describe('small file multipart uploads via createDriveClient', () => {
+  it('uses a single multipart request for small files and refreshes on 401', async () => {
+    let attempts = 0
+    let tokens = 0
+    const { impl, calls } = stub((rec) => {
+      attempts += 1
+      if (attempts === 1) return new Response('expired', { status: 401 })
+      expect(rec.url).toContain('uploadType=multipart')
+      return json({ id: 'MP1' })
+    })
+
+    const client = createDriveClient(
+      async () => {
+        tokens += 1
+        return `tok-${tokens}`
+      },
+      { fetchImpl: impl },
+    )
+
+    const res = await client.createFile('tiny.txt', 'P1', Readable.from([Buffer.from('hello')]), {
+      md5: 'm1',
+      size: 5,
+    })
+
+    expect(res.id).toBe('MP1')
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.headers.Authorization).toBe('Bearer tok-1')
+    expect(calls[1]!.headers.Authorization).toBe('Bearer tok-2')
+  })
 })
 
 describe('moving a folder, and asking who the account is', () => {

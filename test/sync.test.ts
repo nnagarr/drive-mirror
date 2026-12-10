@@ -559,5 +559,57 @@ describe('the progress a run reports', () => {
     expect(events[0]!.total).toBe(1)
     expect(events[events.length - 1]!.done).toBe(1)
   })
+
+  it('runs uploads concurrently and invokes onCheckpoint periodically', async () => {
+    const box = await sandbox()
+    for (let i = 0; i < 6; i += 1) {
+      await localFile(box.root, `f${i}.psd`, `bytes-${i}`)
+    }
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const origCreateFile = box.client.createFile.bind(box.client)
+    box.client.createFile = async (name, parentId, body, opts) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 20))
+      try {
+        return await origCreateFile(name, parentId, body, opts)
+      } finally {
+        inFlight -= 1
+      }
+    }
+
+    let checkpoints = 0
+    const p = plan(
+      Array.from({ length: 6 }, (_, i) => ({
+        action: {
+          kind: 'upload' as const,
+          relPath: `f${i}.psd`,
+          localPath: `f${i}.psd`,
+          md5: `m${i}`,
+          size: 7,
+        },
+        ops: [],
+      })),
+    )
+
+    const result = await executePlan(p, {
+      client: box.client,
+      store: box.store,
+      manifest: box.manifest,
+      root: box.root,
+      concurrency: 3,
+      checkpointEvery: 2,
+      onCheckpoint: async () => {
+        checkpoints += 1
+      },
+    })
+
+    expect(result.uploaded).toBe(6)
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThanOrEqual(3)
+    expect(checkpoints).toBeGreaterThanOrEqual(2)
+  })
 })
 

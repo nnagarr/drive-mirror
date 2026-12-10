@@ -13,7 +13,7 @@
  * - retired records are never pruned.
  */
 
-import { mkdir, open, readFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeAtomic } from './atomic'
 import { canon } from './paths'
@@ -155,6 +155,17 @@ export function createManifestStore(dir: string): ManifestStore {
   const manifestPath = join(dir, MANIFEST_FILE)
   const journalPath = join(dir, JOURNAL_FILE)
 
+  /** Serialize disk writes/checkpoints/journal appends so checkpoints never drop concurrent journal entries. */
+  let ioQueue: Promise<void> = Promise.resolve()
+  function serializeIo<T>(fn: () => Promise<T>): Promise<T> {
+    const next = ioQueue.then(fn, fn)
+    ioQueue = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
   /** Write the manifest file, atomically. */
   async function saveManifestFile(contents: string): Promise<void> {
     await mkdir(dir, { recursive: true })
@@ -187,25 +198,33 @@ export function createManifestStore(dir: string): ManifestStore {
     },
 
     async write(m: Manifest): Promise<void> {
-      // The file carries a fresh `updatedAt`, and the version this build
-      // writes. Everything else in the manifest is left exactly as it was.
-      const copy: Manifest = { ...m, updatedAt: new Date().toISOString() }
-      await saveManifestFile(serialiseManifest(copy))
+      return serializeIo(async () => {
+        // The file carries a fresh `updatedAt`, and the version this build
+        // writes. Everything else in the manifest is left exactly as it was.
+        const copy: Manifest = { ...m, updatedAt: new Date().toISOString() }
+        await saveManifestFile(serialiseManifest(copy))
+        await rm(journalPath, { force: true })
+      })
     },
 
     async checkpoint(m: Manifest): Promise<void> {
-      await saveManifestFile(serialiseManifest(m))
+      return serializeIo(async () => {
+        await saveManifestFile(serialiseManifest(m))
+        await rm(journalPath, { force: true })
+      })
     },
 
     async appendJournal(op: JournalOp): Promise<void> {
-      await mkdir(dir, { recursive: true })
-      const handle = await open(journalPath, 'a')
-      try {
-        await handle.writeFile(`${JSON.stringify(op)}\n`, 'utf8')
-        await handle.sync()
-      } finally {
-        await handle.close()
-      }
+      return serializeIo(async () => {
+        await mkdir(dir, { recursive: true })
+        const handle = await open(journalPath, 'a')
+        try {
+          await handle.writeFile(`${JSON.stringify(op)}\n`, 'utf8')
+          await handle.sync()
+        } finally {
+          await handle.close()
+        }
+      })
     },
 
     async readJournal(): Promise<JournalOp[]> {

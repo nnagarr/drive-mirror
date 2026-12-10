@@ -223,6 +223,32 @@ describe('manifest store', () => {
     expect(replayed.mirrors['Medicine']?.retired['D1']?.state).toBe('trashed')
   })
 
+  it('clears the journal on checkpoint so replayed ops only include post-checkpoint changes', async () => {
+    const store = createManifestStore(dir)
+    const base = emptyManifest()
+    base.mirrors['Medicine'] = emptyMirror('E:\\Medicine')
+    await store.checkpoint(base)
+
+    await store.appendJournal({
+      op: 'change',
+      mirror: 'Medicine',
+      change: { op: 'set-file', path: 'old.psd', entry: liveEntry('old.psd') },
+    })
+    expect(await store.readJournal()).toHaveLength(1)
+
+    await store.checkpoint(base)
+    expect(await store.readJournal()).toHaveLength(0)
+
+    await store.appendJournal({
+      op: 'change',
+      mirror: 'Medicine',
+      change: { op: 'set-file', path: 'new.psd', entry: liveEntry('new.psd') },
+    })
+    const replayed = await store.replayJournal(base)
+    expect(replayed.mirrors['Medicine']?.files['old.psd']).toBeUndefined()
+    expect(replayed.mirrors['Medicine']?.files['new.psd']?.driveFileId).toBe('1XyZ')
+  })
+
   it('replays a journalled change only into the mirror it names', async () => {
     const store = createManifestStore(dir)
     const base = emptyManifest()

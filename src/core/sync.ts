@@ -71,7 +71,18 @@ export interface ExecutorContext {
   /** Absolute path of the mirror root on disk. */
   root: string
   onProgress?: (event: ProgressEvent) => void
+  /** Max concurrent operations for parallel phases (defaults to 6). */
+  concurrency?: number
+  /** Periodic checkpoint callback invoked every `checkpointEvery` completed steps. */
+  onCheckpoint?: () => Promise<void>
+  /** Number of completed steps between periodic checkpoints (defaults to 100). */
+  checkpointEvery?: number
 }
+
+/** Default concurrent operations for upload/download/trash phases. */
+const DEFAULT_CONCURRENCY = 6
+/** Default number of completed steps between mid-run manifest checkpoints. */
+const DEFAULT_CHECKPOINT_EVERY = 100
 
 /** The action kinds in each phase, in phase order. */
 const PHASES: Array<{ phase: Phase; kinds: SyncAction['kind'][] }> = [
@@ -112,14 +123,36 @@ export async function executePlan(
     done: 0,
     total: plan.steps.filter((step) => step.action).length,
   }
+  const concurrency = Math.max(1, ctx.concurrency ?? DEFAULT_CONCURRENCY)
+  const checkpointEvery = Math.max(1, ctx.checkpointEvery ?? DEFAULT_CHECKPOINT_EVERY)
+  let completedSinceCheckpoint = 0
+  let checkpointChain: Promise<void> = Promise.resolve()
+
+  const maybeCheckpoint = async (): Promise<void> => {
+    if (!ctx.onCheckpoint) return
+    completedSinceCheckpoint += 1
+    if (completedSinceCheckpoint < checkpointEvery) return
+    completedSinceCheckpoint = 0
+    const cb = ctx.onCheckpoint
+    const next = checkpointChain.then(() => cb())
+    checkpointChain = next.catch(() => undefined)
+    await next
+  }
 
   // The steps that act on Drive, grouped by phase.
   for (const { phase, kinds } of PHASES) {
-    for (const step of plan.steps) {
-      if (!step.action || !kinds.includes(step.action.kind)) continue
-      await runStep(step, phase, ctx, result, mirrorName, counter)
-    }
+    const phaseSteps = plan.steps.filter(
+      (step) => step.action && kinds.includes(step.action.kind),
+    )
+    if (phaseSteps.length === 0) continue
+    // Folders must be created parent-before-child; all other phases run concurrently.
+    const limit = phase === 'folders' ? 1 : concurrency
+    await runWithConcurrency(phaseSteps, limit, (step) =>
+      runStep(step, phase, ctx, result, mirrorName, counter, maybeCheckpoint),
+    )
   }
+
+  await checkpointChain
 
   // The steps that only record something. They carry no Drive action, so
   // they cannot fail, and they are applied last so the manifest describes
@@ -132,6 +165,27 @@ export async function executePlan(
   return result
 }
 
+/** Run `items` through `worker` with at most `limit` in flight at once. */
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (limit <= 1 || items.length <= 1) {
+    for (const item of items) await worker(item)
+    return
+  }
+  let nextIndex = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex
+      nextIndex += 1
+      await worker(items[idx]!)
+    }
+  })
+  await Promise.all(workers)
+}
+
 /** Run one step: act on Drive, then record it. */
 async function runStep(
   step: PlanStep,
@@ -140,6 +194,7 @@ async function runStep(
   result: SyncRunResult,
   mirrorName: string,
   counter: ProgressCounter,
+  maybeCheckpoint: () => Promise<void>,
 ): Promise<void> {
   const action = step.action!
   ctx.onProgress?.({
@@ -299,6 +354,7 @@ async function runStep(
   if (extraOps.length > 0) {
     await applyOps(extraOps, ctx, mirrorName)
   }
+  await maybeCheckpoint()
 }
 
 /** Apply manifest writes and record them in the journal. */

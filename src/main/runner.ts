@@ -581,7 +581,14 @@ export function createRunner(deps: RunnerDeps): Runner {
     const { rootStat, driveLetter, local } = guard
 
     // --- Guard 4: resolve the Drive folder ---------------------------
+    mirrorCard.status = 'syncing'
+    mirrorCard.note = undefined
+    mirrorCard.canOverride = undefined
+    mirrorCard.fileCount = local.recursiveCounts[''] ?? mirrorCard.fileCount
+    stateFor(accountId).hydrated.add(config.name)
+    stateFor(accountId).scanned.add(config.name)
     stateFor(accountId).phase = 'folders'
+    emitState(accountId)
     // The destination is a path under My Drive. The stored id wins, so a
     // folder the user renamed in the Drive browser is honoured rather
     // than duplicated.
@@ -644,7 +651,13 @@ export function createRunner(deps: RunnerDeps): Runner {
       store: account.store,
       manifest: mirrorManifest,
       root: config.root,
+      checkpointEvery: 100,
+      onCheckpoint: async () => {
+        manifest.mirrors[config.name] = mirrorManifest
+        await account.store.checkpoint(manifest)
+      },
       onProgress: (event) => {
+        stateFor(accountId).phase = event.phase
         deps.emit({
           type: 'progress',
           accountId,
@@ -663,6 +676,20 @@ export function createRunner(deps: RunnerDeps): Runner {
     counts.trashed = result.trashed
     counts.errors = result.errors.length
     reports.push(...result.reports)
+    for (const err of result.errors) {
+      note(deps.log, `${config.name}: ${err.relPath}: ${err.message}`, account.email)
+    }
+    const maxErrorReports = 50
+    for (const err of result.errors.slice(0, maxErrorReports)) {
+      reports.push({ code: 'anomaly', relPath: err.relPath, message: err.message })
+    }
+    if (result.errors.length > maxErrorReports) {
+      reports.push({
+        code: 'anomaly',
+        relPath: '',
+        message: `${result.errors.length - maxErrorReports} more file errors occurred`,
+      })
+    }
 
     // --- Folders the user deleted locally -----------------------------
     // The file rules trash each file, but a deleted local folder is not a
@@ -813,7 +840,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       // user added a moment ago is mirrored by this run.
       const settings = await account.settings()
       const store = account.store
-      const manifest = await store.read()
+      const manifest = await store.replayJournal(await store.read())
       const selected = mirrorName
         ? configuredMirrors(settings).filter((config) => config.name === mirrorName)
         : mirrorsToSync(settings)
@@ -962,18 +989,23 @@ export function createRunner(deps: RunnerDeps): Runner {
       // is free again.
       stateFor(accountId).running = false
       stateFor(accountId).phase = 'idle'
+      const cards = stateFor(accountId).cards
+      for (const mirrorCard of cards.values()) {
+        if (mirrorCard.status === 'syncing') {
+          mirrorCard.status = 'idle'
+        }
+      }
       // Persist the per-mirror state on every terminal path, including a
       // failed run, so a restart never shows a stale "syncing" status.
       if (deps.saveAccountSettings) {
         try {
           const current = await account.settings()
-          const cards = stateFor(accountId).cards
           const mirrorState: Record<string, { status: 'idle' | 'skipped' | 'attention' | 'error'; counts: { uploaded: number; updated: number; downloaded: number; trashed: number; errors: number }; note?: string; canOverride?: boolean }> = {
             ...(current.mirrorState ?? {}),
           }
           for (const [name, mirrorCard] of cards) {
             mirrorState[name] = {
-              status: mirrorCard.status === 'syncing' ? 'idle' : (mirrorCard.status as 'idle' | 'skipped' | 'attention' | 'error'),
+              status: mirrorCard.status as 'idle' | 'skipped' | 'attention' | 'error',
               counts: { ...mirrorCard.counts },
               note: mirrorCard.note,
               canOverride: mirrorCard.canOverride,
@@ -1111,7 +1143,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       try {
         const settings = await account.settings()
         const store = account.store
-        const manifest = await store.read()
+        const manifest = await store.replayJournal(await store.read())
         const config = settings.mirrors.find((m) => m.name === mirrorName)
         if (!config) return
 
@@ -1172,7 +1204,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (config.drivePath === drivePath) return { ok: true }
 
       const store = account.store
-      const manifest = await store.read()
+      const manifest = await store.replayJournal(await store.read())
       const mirrorManifest = manifest.mirrors[mirrorName]
       const folderId = mirrorManifest?.driveFolderId
       if (!folderId) {
@@ -1225,7 +1257,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (!account) return 0
       const settings = await account.settings()
       const store = account.store
-      const manifest = await store.read()
+      const manifest = await store.replayJournal(await store.read())
       const cutoff = Date.now() - THIRTY_DAYS_MS
       const forgotten: string[] = []
       for (const config of settings.mirrors) {
@@ -1263,7 +1295,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       }
 
       const store = account.store
-      const manifest = await store.read()
+      const manifest = await store.replayJournal(await store.read())
       const mirrorManifest = manifest.mirrors[mirrorName]
       const record = Object.values(mirrorManifest?.retired ?? {}).find(
         (r) => r.id === driveFileId,
@@ -1478,8 +1510,10 @@ export async function acquireSyncLock(lockPath: string, now: Date): Promise<bool
     }
   }
 
-  const isDeadProcess = Number.isInteger(pid) && pid > 0 && !processAlive
-  const isTimeStale = now.getTime() - info.mtimeMs >= LOCK_STALE_MS
+  const hasValidPid = Number.isInteger(pid) && pid > 0
+  if (hasValidPid && processAlive) return false
+  const isDeadProcess = hasValidPid && !processAlive
+  const isTimeStale = !hasValidPid && now.getTime() - info.mtimeMs >= LOCK_STALE_MS
 
   if (!isDeadProcess && !isTimeStale) return false
 
@@ -1624,22 +1658,42 @@ async function createMissingFolders(
   mirrorManifest: MirrorManifest,
   mirrorFolderId: string,
 ): Promise<void> {
-  const directories = [...local.dirs]
-    .filter((dir) => dir !== '')
-    .sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))
+  const byDepth = new Map<number, string[]>()
+  for (const dir of local.dirs) {
+    if (dir === '' || mirrorManifest.dirs[dir]) continue
+    const d = depth(dir)
+    const bucket = byDepth.get(d)
+    if (bucket) bucket.push(dir)
+    else byDepth.set(d, [dir])
+  }
 
-  for (const dir of directories) {
-    if (mirrorManifest.dirs[dir]) continue
-    const parent = parentPathOf(dir)
-    const parentId =
-      parent === ''
-        ? mirrorFolderId
-        : mirrorManifest.dirs[parent]?.driveFolderId
-    if (!parentId) continue
-    const name =
-      (await localDisplayName(root, dir)) ?? dir.split('/').pop() ?? dir
-    const created = await client.createFolder(name, parentId)
-    mirrorManifest.dirs[dir] = { driveFolderId: created.id }
+  const depths = [...byDepth.keys()].sort((a, b) => a - b)
+  const FOLDER_CONCURRENCY = 6
+
+  for (const d of depths) {
+    const dirs = byDepth.get(d)!.sort((a, b) => a.localeCompare(b))
+    let idx = 0
+    const workers = Array.from(
+      { length: Math.min(FOLDER_CONCURRENCY, dirs.length) },
+      async () => {
+        while (idx < dirs.length) {
+          const dir = dirs[idx]!
+          idx += 1
+          if (mirrorManifest.dirs[dir]) continue
+          const parent = parentPathOf(dir)
+          const parentId =
+            parent === ''
+              ? mirrorFolderId
+              : mirrorManifest.dirs[parent]?.driveFolderId
+          if (!parentId) continue
+          const name =
+            (await localDisplayName(root, dir)) ?? dir.split('/').pop() ?? dir
+          const created = await client.createFolder(name, parentId)
+          mirrorManifest.dirs[dir] = { driveFolderId: created.id }
+        }
+      },
+    )
+    await Promise.all(workers)
   }
 }
 
@@ -1664,21 +1718,66 @@ async function listTree(
   const out: Array<{ entry: import('../core/types').DriveNode['entry']; parentPath: string }> = []
   const seen = new Set<string>()
   const queue: Array<{ id: string; path: string }> = [{ id: rootFolderId, path: '' }]
+  const listMany = (client as DriveClient & { listMany?: (parentIds: string[]) => Promise<import('../core/types').DriveNode[]> }).listMany
 
+  if (typeof listMany === 'function') {
+    const BATCH_SIZE = 15
+    while (queue.length > 0) {
+      const batch: Array<{ id: string; path: string }> = []
+      const pathById = new Map<string, string>()
+      while (queue.length > 0 && batch.length < BATCH_SIZE) {
+        const next = queue.shift()!
+        if (seen.has(next.id)) continue
+        seen.add(next.id)
+        batch.push(next)
+        pathById.set(next.id, next.path)
+      }
+      if (batch.length === 0) break
+
+      const children = await listMany(batch.map((b) => b.id))
+      for (const node of children) {
+        const matchedParent = node.entry.parents.find((p) => pathById.has(p))
+        const parentPath = matchedParent !== undefined ? pathById.get(matchedParent)! : ''
+        const childPath =
+          parentPath === ''
+            ? canon(node.entry.name)
+            : `${parentPath}/${canon(node.entry.name)}`
+        out.push({ entry: node.entry, parentPath })
+        if (node.entry.mimeType === FOLDER_MIME && !seen.has(node.entry.id)) {
+          queue.push({ id: node.entry.id, path: childPath })
+        }
+      }
+    }
+    return out
+  }
+
+  const LIST_CONCURRENCY = 6
   while (queue.length > 0) {
-    const current = queue.shift()!
-    if (seen.has(current.id)) continue
-    seen.add(current.id)
+    const batch: Array<{ id: string; path: string }> = []
+    while (queue.length > 0 && batch.length < LIST_CONCURRENCY) {
+      const current = queue.shift()!
+      if (seen.has(current.id)) continue
+      seen.add(current.id)
+      batch.push(current)
+    }
+    if (batch.length === 0) break
 
-    const children = await client.listChildren(current.id)
-    for (const node of children) {
-      const childPath =
-        current.path === ''
-          ? canon(node.entry.name)
-          : `${current.path}/${canon(node.entry.name)}`
-      out.push({ entry: node.entry, parentPath: current.path })
-      if (node.entry.mimeType === FOLDER_MIME) {
-        queue.push({ id: node.entry.id, path: childPath })
+    const results = await Promise.all(
+      batch.map(async (current) => ({
+        current,
+        children: await client.listChildren(current.id),
+      })),
+    )
+    for (const { current, children } of results) {
+      for (const node of children) {
+        const childPath =
+          current.path === ''
+            ? canon(node.entry.name)
+            : `${current.path}/${canon(node.entry.name)}`
+        out.push({ entry: node.entry, parentPath: current.path })
+        if (node.entry.mimeType === FOLDER_MIME && !seen.has(node.entry.id)) {
+          queue.push({ id: node.entry.id, path: childPath })
+        }
       }
     }
   }
