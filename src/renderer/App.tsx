@@ -59,9 +59,14 @@ export function App(): JSX.Element {
   const [notice, setNotice] = useState<string | null>(null)
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
   /** The mirror being added, or the one being changed. */
-  const [editing, setEditing] = useState<{ name: string; root: string; drivePath: string } | null>(
-    null,
-  )
+  const [editing, setEditing] = useState<{
+    mode: 'add' | 'edit'
+    name: string
+    root: string
+    drivePath: string
+    excludedFolders: string[]
+    hasSynced?: boolean
+  } | null>(null)
   /** Which section is on screen: Overview, Activity or Settings. */
   const [view, setView] = useState<'overview' | 'activity' | 'settings'>('overview')
   /** The folder whose drawer is open, or null. */
@@ -235,12 +240,21 @@ export function App(): JSX.Element {
   }, [settings])
 
   const saveMirror = useCallback(
-    async (config: { name: string; root: string; drivePath: string }) => {
+    async (config: {
+      name: string
+      root: string
+      drivePath: string
+      excludedFolders: string[]
+    }) => {
       setError(null)
-      const isUpdating = Boolean(editing && editing.name)
-      const result = isUpdating
-        ? await window.driveMirror.updateMirror({ name: editing!.name, drivePath: config.drivePath })
-        : await window.driveMirror.addMirror(config)
+      const result =
+        editing?.mode === 'edit'
+          ? await window.driveMirror.updateMirror({
+              name: editing.name,
+              drivePath: config.drivePath,
+              excludedFolders: config.excludedFolders,
+            })
+          : await window.driveMirror.addMirror(config)
       if (result.ok) await refresh()
       return result
     },
@@ -255,20 +269,17 @@ export function App(): JSX.Element {
       const name = autoMirrorName(chosen)
       if (!name) return
       const drivePath = suggestDrivePath(name)
-      const result = await window.driveMirror.addMirror({
+      setEditing({
+        mode: 'add',
         name,
         root: chosen,
         drivePath,
+        excludedFolders: [],
       })
-      if (!result.ok) {
-        setError(result.message)
-        return
-      }
-      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The folder could not be added.')
     }
-  }, [refresh])
+  }, [])
 
   const setEnabled = useCallback(
     async (name: string, enabled: boolean) => {
@@ -402,7 +413,10 @@ export function App(): JSX.Element {
           onConnect={() => void connectAccount()}
           onSelect={(next) => void setView(next)}
           onDownloadUpdate={() => void window.driveMirror.downloadUpdate()}
-          onInstallUpdate={() => window.driveMirror.installUpdate()}
+          onInstallUpdate={async () => {
+            const res = await window.driveMirror.installUpdate()
+            if (!res.ok && res.message) setError(res.message)
+          }}
         />
         <main className="main">
           <div className="main-inner">
@@ -465,17 +479,18 @@ export function App(): JSX.Element {
                 onDownloadUpdate={async () => {
                   await window.driveMirror.downloadUpdate()
                 }}
-                onInstallUpdate={() => {
-                  window.driveMirror.installUpdate()
+                onInstallUpdate={async () => {
+                  const res = await window.driveMirror.installUpdate()
+                  if (!res.ok && res.message) setError(res.message)
                 }}
                 onClose={() => void setView('overview')}
                 onSyncNow={() => void sync()}
                 onConnectAccount={() => void connectAccount()}
                 onSignIn={() => void connectAccount()}
-                onSignOut={() => {
+                onSignOut={async () => {
                   const id = settings.currentAccountId
-                  if (id) void window.driveMirror.signOut(id)
-                  void refresh()
+                  if (id) await window.driveMirror.signOut(id)
+                  await refresh()
                 }}
                 onSaveSchedule={async (patch) => {
                   const id = settings.currentAccountId
@@ -527,7 +542,24 @@ export function App(): JSX.Element {
             onSync={(name) => void sync(name)}
             onPauseResume={(name, enabled) => void setEnabled(name, enabled)}
             onChangeDrive={() =>
-              void setEditing({ name: mirror.name, root: mirror.localRoot, drivePath: mirror.drivePath })
+              void setEditing({
+                mode: 'edit',
+                name: mirror.name,
+                root: mirror.localRoot,
+                drivePath: mirror.drivePath.replace(/^My Drive\//, ''),
+                excludedFolders: mirror.excludedFolders ?? [],
+                hasSynced: mirror.lastSyncedAt !== null,
+              })
+            }
+            onEditExclusions={() =>
+              void setEditing({
+                mode: 'edit',
+                name: mirror.name,
+                root: mirror.localRoot,
+                drivePath: mirror.drivePath.replace(/^My Drive\//, ''),
+                excludedFolders: mirror.excludedFolders ?? [],
+                hasSynced: mirror.lastSyncedAt !== null,
+              })
             }
             onRemove={(name) => void removeMirror(name)}
             onDownload={(mirrorName, fileId) => void download(mirrorName, fileId)}
@@ -538,15 +570,14 @@ export function App(): JSX.Element {
 
       {editing && (
         <AddMirrorDialog
-          mirror={
-            editing.name
-              ? {
-                  name: editing.name,
-                  root: editing.root,
-                  drivePath: editing.drivePath,
-                }
-              : undefined
-          }
+          mode={editing.mode}
+          initial={{
+            name: editing.name,
+            root: editing.root,
+            drivePath: editing.drivePath,
+            excludedFolders: editing.excludedFolders,
+            hasSynced: editing.hasSynced,
+          }}
           onClose={() => setEditing(null)}
           onSave={saveMirror}
         />

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { formatFriendlyDate } from '../format'
 import type { JSX } from 'react'
 import type { ScheduleConfig, ScheduleShape } from '../../main/settings'
@@ -27,6 +27,10 @@ export function SchedulePanel({
   const [shape, setShape] = useState<ScheduleShape>(schedule.shape)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
+
+  useEffect(() => {
+    setShape(schedule.shape)
+  }, [schedule.shape])
 
   async function save(patch: Partial<ScheduleConfig>): Promise<void> {
     setBusy(true)
@@ -169,6 +173,11 @@ function NumberField({
   onChange: (value: number) => void
 }): JSX.Element {
   const [draft, setDraft] = useState(String(value))
+
+  useEffect(() => {
+    setDraft(String(value))
+  }, [value])
+
   return (
     <div className="field">
       <label className="field__label">{label}</label>

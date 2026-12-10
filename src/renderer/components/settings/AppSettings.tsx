@@ -80,7 +80,6 @@ export function AppSettingsTab({
       await onSaveSettings({
         guardThreshold: Math.max(1, Math.floor(guardThreshold)),
         startWithWindows,
-        extraBackupPath: null,
         autoCheckUpdates,
         autoDownloadUpdates,
       })

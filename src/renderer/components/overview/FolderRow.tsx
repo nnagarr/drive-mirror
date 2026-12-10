@@ -53,7 +53,12 @@ export function FolderRow({ mirror, onSync, onEdit, onPauseResume }: FolderRowPr
       <div className="folder-row__last-sync">
         {mirror.lastSyncedAt ? `Last synced ${relativeTime(mirror.lastSyncedAt)}` : 'Not synced yet'}
       </div>
-      <div className="folder-row__file-count">{mirror.fileCount.toLocaleString()} files</div>
+      <div className="folder-row__file-count">
+        {mirror.fileCount.toLocaleString()} files
+        {(mirror.excludedFolders?.length ?? 0) > 0 && (
+          <span className="folder-row__excluded">{mirror.excludedFolders!.length} excluded</span>
+        )}
+      </div>
       <div className="folder-row__action">
         <button
           type="button"

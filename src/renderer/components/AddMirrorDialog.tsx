@@ -1,15 +1,23 @@
 import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
-import { suggestDrivePath } from '../../core/mirrorConfig'
+import { normalizeExcludedFolders, suggestDrivePath } from '../../core/mirrorConfig'
+import { FolderTreePicker } from './folder/FolderTreePicker'
 
 export interface AddMirrorDialogProps {
-  /** The mirror being edited, or null when a new one is being added. */
-  mirror?: { name: string; root: string; drivePath: string }
+  mode: 'add' | 'edit'
+  initial: {
+    name: string
+    root: string
+    drivePath: string
+    excludedFolders: string[]
+    hasSynced?: boolean
+  }
   onClose: () => void
   onSave: (config: {
     name: string
     root: string
     drivePath: string
+    excludedFolders: string[]
   }) => Promise<{ ok: true } | { ok: false; message: string }>
 }
 
@@ -25,15 +33,25 @@ function autoMirrorName(folderPath: string): string {
  * Add a folder to mirror, or change where an existing one lives on Drive.
  */
 export function AddMirrorDialog({
-  mirror,
+  mode,
+  initial,
   onClose,
   onSave,
 }: AddMirrorDialogProps): JSX.Element {
-  const [root, setRoot] = useState(mirror?.root ?? '')
-  const [name, setName] = useState(mirror?.name ?? '')
-  const [drivePath, setDrivePath] = useState(mirror?.drivePath ?? '')
+  const [root, setRoot] = useState(initial.root)
+  const [name, setName] = useState(initial.name)
+  const [drivePath, setDrivePath] = useState(initial.drivePath)
+  const [excludedFolders, setExcludedFolders] = useState<string[]>(
+    normalizeExcludedFolders(initial.excludedFolders),
+  )
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
+
+  const initialExcluded = normalizeExcludedFolders(initial.excludedFolders)
+  const showTrashWarning =
+    mode === 'edit' &&
+    Boolean(initial.hasSynced) &&
+    excludedFolders.some((ex) => !initialExcluded.includes(ex))
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -47,6 +65,9 @@ export function AddMirrorDialog({
     try {
       const chosen = await window.driveMirror.chooseFolder()
       if (!chosen) return
+      if (chosen !== root) {
+        setExcludedFolders([])
+      }
       setRoot(chosen)
       const base = autoMirrorName(chosen)
       setName(base)
@@ -64,6 +85,7 @@ export function AddMirrorDialog({
         name: name.trim(),
         root,
         drivePath: drivePath.trim(),
+        excludedFolders: normalizeExcludedFolders(excludedFolders),
       })
       if (!result.ok) {
         setStatus(result.message)
@@ -78,10 +100,15 @@ export function AddMirrorDialog({
   }
 
   return (
-    <div className="dialog" role="dialog" aria-modal="true" aria-label="Add a folder">
+    <div
+      className="dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-label={mode === 'edit' ? 'Change this mirror' : 'Add a folder'}
+    >
       <div className="dialog__panel">
         <header className="dialog__head">
-          <h2>{mirror ? 'Change this mirror' : 'Mirror a folder'}</h2>
+          <h2>{mode === 'edit' ? 'Change this mirror' : 'Mirror a folder'}</h2>
           <button type="button" className="button button--quiet" onClick={onClose}>
             Close
           </button>
@@ -93,44 +120,57 @@ export function AddMirrorDialog({
             <button
               type="button"
               className="button button--quiet"
-              disabled={busy || !!mirror}
+              disabled={busy || mode === 'edit'}
               onClick={() => void choose()}
             >
-              {mirror ? 'The folder on this computer stays the same' : root ? 'Choose a different folder' : 'Choose a folder'}
+              {mode === 'edit'
+                ? 'The folder on this computer stays the same'
+                : root
+                  ? 'Choose a different folder'
+                  : 'Choose a folder'}
             </button>
             <span className="field__hint">
-              {mirror
+              {mode === 'edit'
                 ? 'The local root is fixed when changing a mirror; only the Drive destination can change.'
                 : root || 'No folder chosen yet.'}
             </span>
           </div>
+          {mode === 'edit' && root && <span className="field__hint">{root}</span>}
         </section>
 
-        {!mirror && root && (
-          <section className="dialog__section">
+        <section className="dialog__section">
+          <h3>Folder in your Drive</h3>
+          <label className="field">
+            <input
+              className="field__input"
+              value={drivePath}
+              spellCheck={false}
+              onChange={(event) => setDrivePath(event.target.value)}
+              placeholder="Photos"
+            />
             <span className="field__hint">
-              Destination on Google Drive: <strong>{drivePath || name}</strong> (will be created if it does not exist)
+              {mode === 'edit'
+                ? 'Where it lives in your Drive, under My Drive. Changing this moves the folder on Drive.'
+                : 'Where it lives in your Drive, under My Drive. It will be created if it does not exist.'}
             </span>
-          </section>
-        )}
+          </label>
+        </section>
 
-        {mirror && (
-          <section className="dialog__section">
-            <h3>Folder in your Drive</h3>
-            <label className="field">
-              <input
-                className="field__input"
-                value={drivePath}
-                spellCheck={false}
-                onChange={(event) => setDrivePath(event.target.value)}
-                placeholder="Photos"
-              />
-              <span className="field__hint">
-                Where it lives in your Drive, under My Drive. Changing this moves the folder on Drive.
-              </span>
-            </label>
-          </section>
-        )}
+        <section className="dialog__section">
+          <h3>Excluded subfolders</h3>
+          <FolderTreePicker
+            root={root}
+            excludedFolders={excludedFolders}
+            onChange={setExcludedFolders}
+            disabled={busy}
+          />
+          {showTrashWarning && (
+            <p className="dialog__hint--attention">
+              Already backed-up folders you exclude will be moved to Google Drive Trash on the
+              next sync. Your local files stay untouched.
+            </p>
+          )}
+        </section>
 
         {status && <p className="dialog__status">{status}</p>}
 
@@ -141,7 +181,7 @@ export function AddMirrorDialog({
             disabled={busy || !root || !name.trim() || !drivePath.trim()}
             onClick={() => void save()}
           >
-            {busy ? 'Saving...' : mirror ? 'Save the change' : 'Add this folder'}
+            {busy ? 'Saving...' : mode === 'edit' ? 'Save the change' : 'Add this folder'}
           </button>
           <button type="button" className="button button--quiet" onClick={onClose}>
             Cancel

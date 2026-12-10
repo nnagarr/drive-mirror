@@ -18,6 +18,7 @@ interface FolderDrawerProps {
   onSync: (name: string) => void
   onPauseResume: (name: string, enabled: boolean) => void
   onChangeDrive: (name: string, drivePath: string) => void
+  onEditExclusions: (name: string) => void
   onRemove: (name: string) => void
   onDownload: (mirrorName: string, fileId: string) => void
   /** Approves a tripped guard and syncs the folder anyway. */
@@ -36,6 +37,7 @@ export function FolderDrawer({
   onClose,
   onPauseResume,
   onChangeDrive,
+  onEditExclusions,
   onRemove,
   onDownload,
   onSync,
@@ -81,16 +83,43 @@ export function FolderDrawer({
                 type="button"
                 className="button button--sage"
                 {...disabledWhileSyncing(racingDisabled)}
-                onClick={() => void onChangeDrive(mirror.name, mirror.drivePath)}
+                onClick={() =>
+                  void onChangeDrive(mirror.name, mirror.drivePath.replace(/^My Drive\//, ''))
+                }
               >
                 Change
               </button>
             </div>
-            <div className="drawer__path__value">{`My Drive/${mirror.drivePath}`}</div>
+            <div className="drawer__path__value">{`My Drive/${mirror.drivePath.replace(/^My Drive\//, '')}`}</div>
             <p className="drawer__hint">
               Changing edits the Drive destination only. The folder on this
               computer stays the same.
             </p>
+          </div>
+
+          <div className="drawer__section">
+            <div className="drawer__path-row">
+              <div className="drawer__section__label">Excluded folders</div>
+              <button
+                type="button"
+                className="button button--sage"
+                {...disabledWhileSyncing(racingDisabled)}
+                onClick={() => void onEditExclusions(mirror.name)}
+              >
+                Edit
+              </button>
+            </div>
+            {(mirror.excludedFolders?.length ?? 0) > 0 ? (
+              <div className="exclusion-chips">
+                {mirror.excludedFolders!.map((path) => (
+                  <span key={path} className="exclusion-chip">
+                    <span>{path}</span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="drawer__hint">None — all subfolders are backed up.</p>
+            )}
           </div>
 
           <div className="drawer__section">
