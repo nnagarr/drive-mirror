@@ -1426,3 +1426,298 @@ describe('syncing state, lock liveness, error reporting, and journal recovery', 
     expect(box.client.calls.filter((c) => c.op === 'createFile').map((c) => c.name)).toEqual(['b.psd'])
   })
 })
+
+/** Make the fake Drive able to trash a folder (and everything under it) in one call. */
+function installFolderTrash(client: FakeDrive): void {
+  client.trash = async (fileId: string): Promise<void> => {
+    client.calls.push({ op: 'trash', id: fileId })
+    client.trace.push('drive:trash')
+    const folder = client.folders.get(fileId)
+    if (folder) {
+      const doomed = new Set<string>([fileId])
+      let grew = true
+      while (grew) {
+        grew = false
+        for (const f of client.folders.values()) {
+          if (doomed.has(f.parentId) && !doomed.has(f.id)) {
+            doomed.add(f.id)
+            grew = true
+          }
+        }
+      }
+      for (const f of client.files.values()) {
+        if (f.parents.some((p) => doomed.has(p))) f.trashed = true
+      }
+      for (const id of doomed) client.folders.delete(id)
+      return
+    }
+    const file = client.files.get(fileId)
+    if (!file) throw new Error(`fake drive: no file ${fileId}`)
+    file.trashed = true
+  }
+}
+
+describe('excluded folders in the runner', () => {
+  it('initial sync skips excluded folders and counts only non-excluded files', async () => {
+    const box = await harness()
+    await mkdir(join(box.root, 'cache', 'nested'), { recursive: true })
+    await mkdir(join(box.root, 'keep'), { recursive: true })
+    await writeFile(join(box.root, 'keep', 'a.txt'), 'a')
+    await writeFile(join(box.root, 'top.txt'), 'top')
+    await writeFile(join(box.root, 'cache', 'b.txt'), 'b')
+    await writeFile(join(box.root, 'cache', 'nested', 'c.txt'), 'c')
+    box.settings.mirrors[0]!.excludedFolders = ['Cache']
+    const r = runner(box)
+
+    const summary = await r.syncNow(ACC)
+
+    expect(summary.errors).toBe(0)
+    expect(summary.uploaded).toBe(2)
+    const createdFolders = box.client.calls.filter((c) => c.op === 'createFolder').map((c) => c.name)
+    expect(createdFolders.map((n) => n?.toLowerCase())).not.toContain('cache')
+    const uploadedNames = box.client.calls.filter((c) => c.op === 'createFile').map((c) => c.name)
+    expect(uploadedNames.sort()).toEqual(['a.txt', 'top.txt'])
+
+    const state = await r.state(ACC)
+    expect(state.mirrors[0]?.excludedFolders).toEqual(['cache'])
+    expect(state.mirrors[0]?.fileCount).toBe(2)
+  })
+
+  it('initial sync via the same runner reports excludedFolders and fileCount on the card', async () => {
+    const box = await harness()
+    await mkdir(join(box.root, 'cache'), { recursive: true })
+    await writeFile(join(box.root, 'keep.txt'), 'keep')
+    await writeFile(join(box.root, 'cache', 'skip.txt'), 'skip')
+    box.settings.mirrors[0]!.excludedFolders = ['cache']
+    const r = runner(box)
+
+    await r.syncNow(ACC)
+    const state = await r.state(ACC)
+
+    expect(state.mirrors[0]?.fileCount).toBe(1)
+    expect(state.mirrors[0]?.excludedFolders).toEqual(['cache'])
+  })
+
+  it('excluding a previously backed-up folder holding >50% of files does not trip the guard, trashes it in 1 call, and retires entries as gone', async () => {
+    const box = await harness()
+    installFolderTrash(box.client)
+    await mkdir(join(box.root, 'cache'), { recursive: true })
+    await writeFile(join(box.root, 'keep.txt'), 'keep')
+    for (let i = 0; i < 6; i += 1) {
+      await writeFile(join(box.root, 'cache', `c${i}.txt`), `cache ${i}`)
+    }
+    const r = runner(box)
+    const first = await r.syncNow(ACC)
+    expect(first.uploaded).toBe(7)
+    expect(first.errors).toBe(0)
+
+    // Now exclude the cache folder, which held 6 of the 7 files.
+    box.settings.mirrors[0]!.excludedFolders = ['cache']
+    box.client.calls.length = 0
+    box.events.length = 0
+
+    const summary = await r.syncNow(ACC)
+
+    expect(summary.errors).toBe(0)
+    expect(summary.uploaded).toBe(0)
+    expect(summary.trashed).toBe(1)
+    const trashCalls = box.client.calls.filter((c) => c.op === 'trash')
+    expect(trashCalls).toHaveLength(1)
+    expect(summary.changed).toContainEqual({ mirror: 'Medicine', relPath: 'cache', action: 'trash-folder' })
+    expect(box.events.some((e) => e.type === 'guard')).toBe(false)
+    expect(
+      box.client.calls.some((c) => c.op === 'createFile' && c.name?.startsWith('c')),
+    ).toBe(false)
+
+    const after = await box.store.read()
+    const mm = after.mirrors['Medicine']!
+    expect(mm.files['keep.txt']).toBeDefined()
+    for (let i = 0; i < 6; i += 1) {
+      expect(mm.files[`cache/c${i}.txt`]).toBeUndefined()
+    }
+    const retiredCache = Object.values(mm.retired).filter((rec) => rec.path.startsWith('cache/'))
+    expect(retiredCache).toHaveLength(6)
+    expect(retiredCache.every((rec) => rec.state === 'gone')).toBe(true)
+
+    // Local files are untouched on disk.
+    expect(await readFile(join(box.root, 'cache', 'c0.txt'), 'utf8')).toBe('cache 0')
+    expect(existsSync(join(box.root, 'cache', 'c5.txt'))).toBe(true)
+
+    const state = await r.state(ACC)
+    expect(state.mirrors[0]?.status).not.toBe('skipped')
+    expect(state.mirrors[0]?.fileCount).toBe(1)
+    expect(state.mirrors[0]?.excludedFolders).toEqual(['cache'])
+  })
+
+  it('when client.trash rejects for an excluded folder, errors increment, manifest stays intact, and nothing is uploaded or downloaded inside it', async () => {
+    const box = await harness()
+    await mkdir(join(box.root, 'cache'), { recursive: true })
+    await writeFile(join(box.root, 'keep.txt'), 'keep')
+    await writeFile(join(box.root, 'cache', 'a.txt'), 'a')
+    await writeFile(join(box.root, 'cache', 'b.txt'), 'b')
+    const r = runner(box)
+    const first = await r.syncNow(ACC)
+    expect(first.uploaded).toBe(3)
+
+    box.settings.mirrors[0]!.excludedFolders = ['cache']
+    box.client.trash = async (id: string): Promise<void> => {
+      box.client.calls.push({ op: 'trash', id })
+      box.client.trace.push('drive:trash')
+      throw new Error('trash boom')
+    }
+    // A new local file inside the excluded folder must not be uploaded.
+    await writeFile(join(box.root, 'cache', 'new.txt'), 'new')
+    box.client.calls.length = 0
+
+    const summary = await r.syncNow(ACC)
+
+    expect(summary.errors).toBe(1)
+    expect(summary.reports.some((rep) => rep.relPath === 'cache' && rep.message.includes('trash boom'))).toBe(true)
+    expect(box.client.calls.filter((c) => c.op === 'trash')).toHaveLength(1)
+    expect(box.client.calls.some((c) => c.op === 'createFile')).toBe(false)
+    expect(box.client.calls.some((c) => c.op === 'download' || c.op === 'export')).toBe(false)
+
+    const after = await box.store.read()
+    const mm = after.mirrors['Medicine']!
+    expect(mm.files['cache/a.txt']).toBeDefined()
+    expect(mm.files['cache/b.txt']).toBeDefined()
+    expect(mm.files['cache/new.txt']).toBeUndefined()
+    expect(await readFile(join(box.root, 'cache', 'a.txt'), 'utf8')).toBe('a')
+  })
+
+  it('re-including a previously excluded folder creates a fresh Drive folder and uploads its files cleanly', async () => {
+    const box = await harness()
+    installFolderTrash(box.client)
+    await mkdir(join(box.root, 'cache'), { recursive: true })
+    await writeFile(join(box.root, 'keep.txt'), 'keep')
+    await writeFile(join(box.root, 'cache', 'a.txt'), 'a')
+    await writeFile(join(box.root, 'cache', 'b.txt'), 'b')
+    const r = runner(box)
+    await r.syncNow(ACC)
+
+    box.settings.mirrors[0]!.excludedFolders = ['cache']
+    const excludedRun = await r.syncNow(ACC)
+    expect(excludedRun.trashed).toBe(1)
+
+    box.settings.mirrors[0]!.excludedFolders = []
+    box.client.calls.length = 0
+
+    const summary = await r.syncNow(ACC)
+
+    expect(summary.errors).toBe(0)
+    expect(summary.uploaded).toBe(2)
+    expect(box.client.calls.some((c) => c.op === 'createFolder' && c.name?.toLowerCase() === 'cache')).toBe(true)
+    const uploaded = box.client.calls.filter((c) => c.op === 'createFile').map((c) => c.name).sort()
+    expect(uploaded).toEqual(['a.txt', 'b.txt'])
+    expect(box.client.calls.some((c) => c.op === 'untrash')).toBe(false)
+
+    const after = await box.store.read()
+    expect(after.mirrors['Medicine']?.files['cache/a.txt']).toBeDefined()
+    expect(after.mirrors['Medicine']?.files['cache/b.txt']).toBeDefined()
+  })
+
+  it('during a pending rebase, excluded Drive folders are NOT trashed', async () => {
+    const box = await harness()
+    installFolderTrash(box.client)
+    await mkdir(join(box.root, 'cache'), { recursive: true })
+    await writeFile(join(box.root, 'keep.txt'), 'keep')
+    await writeFile(join(box.root, 'cache', 'a.txt'), 'a')
+    const r = runner(box)
+    await r.syncNow(ACC)
+
+    const manifest = await box.store.read()
+    manifest.mirrors['Medicine']!.rebase = { pending: true, mergePolicy: 'drive-wins' }
+    await box.store.write(manifest)
+
+    box.settings.mirrors[0]!.excludedFolders = ['cache']
+    box.client.calls.length = 0
+
+    const summary = await r.syncNow(ACC)
+
+    expect(box.client.calls.filter((c) => c.op === 'trash')).toEqual([])
+    expect(summary.trashed).toBe(0)
+    const after = await box.store.read()
+    expect(after.mirrors['Medicine']?.files['cache/a.txt']).toBeDefined()
+  })
+
+  it('moveMirrorDestination awaits moveFolder and does not update the manifest when it rejects', async () => {
+    const box = await harness()
+    const manifest = await box.store.read()
+    manifest.mirrors.Medicine = {
+      root: box.root,
+      driveFolderId: MIRROR_FOLDER_ID,
+      drivePath: 'Medicine',
+      lastCounts: {},
+      rebase: null,
+      dirs: {},
+      files: {},
+      retired: {},
+    }
+    await box.store.write(manifest)
+    box.client.moveFolder = async (
+      fileId: string,
+      newParentId: string,
+      newName?: string,
+    ): Promise<void> => {
+      box.client.calls.push({ op: 'moveFolder', id: fileId, parentId: newParentId, name: newName })
+      throw new Error('move failed')
+    }
+    const r = runner(box)
+
+    const result = await r.moveMirrorDestination(ACC, 'Medicine', 'Archive/Photos')
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.message).toContain('move failed')
+    const after = await box.store.read()
+    expect(after.mirrors['Medicine']?.drivePath).toBe('Medicine')
+  })
+
+  it('state() omits recovered files whose paths fall inside excludedFolders', async () => {
+    const box = await harness()
+    const manifest = await box.store.read()
+    manifest.mirrors.Medicine = {
+      root: box.root,
+      lastCounts: {},
+      rebase: null,
+      dirs: {},
+      files: {},
+      retired: {
+        D1: {
+          id: 'D1',
+          path: 'cache/a.txt',
+          state: 'restored',
+          at: '2026-10-21T00:00:00.000Z',
+          md5: 'x',
+          driveMimeType: 'text/plain',
+          localPath: 'cache/a.txt',
+        },
+        D2: {
+          id: 'D2',
+          path: 'keep.txt',
+          state: 'restored',
+          at: '2026-10-21T00:00:00.000Z',
+          md5: 'y',
+          driveMimeType: 'text/plain',
+          localPath: 'keep.txt',
+        },
+        D3: {
+          id: 'D3',
+          path: 'cache/sub/b.txt',
+          state: 'restored',
+          at: '2026-10-21T00:00:00.000Z',
+          md5: 'z',
+          driveMimeType: 'text/plain',
+          localPath: null,
+        },
+      },
+    }
+    await box.store.write(manifest)
+    box.settings.mirrors[0]!.excludedFolders = ['cache']
+
+    const state = await runner(box).state(ACC)
+
+    const recoveredIds = (state.mirrors[0]?.recovered ?? []).map((rec) => rec.driveFileId)
+    expect(recoveredIds).toEqual(['D2'])
+    expect(state.mirrors[0]?.excludedFolders).toEqual(['cache'])
+  })
+})

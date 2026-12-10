@@ -39,7 +39,7 @@ import { pipeline } from 'node:stream/promises'
 import { writeAtomic } from '../core/atomic'
 import { buildDriveTree, FOLDER_MIME } from '../core/driveTree'
 import { resolveMirrorPath } from '../core/drivePath'
-import { checkCountDrop, checkVolumeFingerprint, rebaseMirror } from '../core/guards'
+import { adjustCountsForExclusions, checkCountDrop, checkVolumeFingerprint, rebaseMirror } from '../core/guards'
 import { exportInfoFor } from '../core/googleMime'
 import { scanLocal } from '../core/localScan'
 import { buildClaimIndex, planExportPaths } from '../core/claims'
@@ -54,9 +54,11 @@ import type {
   Manifest,
   MirrorManifest,
   Report,
+  RetiredRecord,
 } from '../core/types'
-import { emptyManifest, emptyMirror, serialiseManifest } from '../core/manifest'
+import { applyManifestOp, emptyManifest, emptyMirror, serialiseManifest } from '../core/manifest'
 import type { ManifestStore } from '../core/manifest'
+import { isExcludedPath, normalizeExcludedFolders } from '../core/mirrorConfig'
 import type { MirrorConfig } from '../core/mirrorConfig'
 import type { DriveClient } from '../drive/client'
 import { appDataDir } from './settings'
@@ -310,6 +312,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       counts: noCounts(),
       recovered: [],
       enabled: true,
+      excludedFolders: [],
     }
     cards.set(name, created)
     return created
@@ -383,9 +386,14 @@ export function createRunner(deps: RunnerDeps): Runner {
         mirrorCard.localRoot = config.root
         mirrorCard.drivePath = `My Drive/${config.drivePath}`
         mirrorCard.enabled = config.enabled
+        mirrorCard.excludedFolders = normalizeExcludedFolders(config.excludedFolders ?? [])
         // The files the user restored on Drive, waiting to be pulled back.
         mirrorCard.recovered = Object.values(manifest.mirrors[config.name]?.retired ?? {})
           .filter((record) => record.state === 'restored')
+          .filter(
+            (record) =>
+              !isExcludedPath(record.localPath ?? record.path, mirrorCard.excludedFolders ?? []),
+          )
           .map((record) => {
             const relPath = record.localPath ?? record.path
             const target = join(config.root, ...relPath.split('/'))
@@ -515,12 +523,16 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     // The scan tells us what is on disk, and how many files each folder
     // holds.
-    const local = await scanLocal({ root: config.root, knownPaths: options.knownPaths })
+    const local = await scanLocal({
+      root: config.root,
+      knownPaths: options.knownPaths,
+      excludedFolders: config.excludedFolders,
+    })
 
     // --- Guard 3: no folder may have lost more than half its files ---
     if (!options.overrideGuard) {
       const hits = checkCountDrop(
-        mirrorManifest.lastCounts,
+        adjustCountsForExclusions(mirrorManifest.lastCounts, config.excludedFolders ?? []),
         local.recursiveCounts,
         options.guardThreshold,
       )
@@ -630,6 +642,99 @@ export function createRunner(deps: RunnerDeps): Runner {
     // first, so an empty folder is mirrored as an empty folder.
     await createMissingFolders(account.client, config.root, local, mirrorManifest, folderId)
 
+    const excluded = normalizeExcludedFolders(config.excludedFolders ?? [])
+    mirrorCard.excludedFolders = excluded
+
+    if (excluded.length > 0 && !(mirrorManifest.rebase?.pending ?? false)) {
+      const matched = [...drive.dirs.entries()].filter(([dir]) =>
+        isExcludedPath(dir, excluded),
+      )
+      const matchedDirs = new Set(matched.map(([dir]) => dir))
+      const topLevel = matched.filter(([dir]) => {
+        const parts = dir.split('/')
+        for (let i = 1; i < parts.length; i += 1) {
+          if (matchedDirs.has(parts.slice(0, i).join('/'))) return false
+        }
+        return true
+      })
+      const failedExcludedRoots: string[] = []
+      const now = new Date().toISOString()
+      const retireExcludedFile = async (
+        filePath: string,
+        entry: MirrorManifest['files'][string],
+      ): Promise<void> => {
+        const record: RetiredRecord = {
+          id: entry.driveFileId,
+          path: filePath,
+          state: 'gone',
+          at: now,
+          md5: entry.driveMd5,
+          driveMimeType: entry.driveMimeType,
+          localPath: entry.localPath,
+          prevLocalMd5: entry.localMd5,
+        }
+        const setRetired = { op: 'set-retired' as const, id: entry.driveFileId, record }
+        const delFile = { op: 'del-file' as const, path: filePath }
+        applyManifestOp(mirrorManifest, setRetired)
+        applyManifestOp(mirrorManifest, delFile)
+        await account.store.appendJournal({
+          op: 'change',
+          mirror: config.name,
+          change: setRetired,
+        })
+        await account.store.appendJournal({
+          op: 'change',
+          mirror: config.name,
+          change: delFile,
+        })
+      }
+      for (const [dir, id] of topLevel) {
+        try {
+          await account.client.trash(id)
+        } catch (err) {
+          counts.errors += 1
+          reports.push({
+            code: 'anomaly',
+            relPath: dir,
+            message: `the excluded Drive folder could not be moved to the trash: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          })
+          failedExcludedRoots.push(dir)
+          continue
+        }
+        counts.trashed += 1
+        changed.push({ mirror: config.name, relPath: dir, action: 'trash-folder' })
+        for (const d of [...drive.dirs.keys()]) {
+          if (d === dir || d.startsWith(dir + '/')) drive.dirs.delete(d)
+        }
+        for (const d of Object.keys(mirrorManifest.dirs)) {
+          if (d === dir || d.startsWith(dir + '/')) delete mirrorManifest.dirs[d]
+        }
+        for (const [fid, p] of [...drive.dirById.entries()]) {
+          if (p === dir || p.startsWith(dir + '/')) drive.dirById.delete(fid)
+        }
+        for (const f of [...drive.files.keys()]) {
+          if (f === dir || f.startsWith(dir + '/')) drive.files.delete(f)
+        }
+        for (const [filePath, entry] of Object.entries(mirrorManifest.files)) {
+          if (filePath !== dir && !filePath.startsWith(dir + '/')) continue
+          await retireExcludedFile(filePath, entry)
+        }
+      }
+      for (const [filePath, entry] of Object.entries(mirrorManifest.files)) {
+        if (!isExcludedPath(filePath, excluded)) continue
+        if (
+          failedExcludedRoots.some(
+            (root) => filePath === root || filePath.startsWith(root + '/'),
+          )
+        )
+          continue
+        if (drive.files.has(filePath)) continue
+        await retireExcludedFile(filePath, entry)
+      }
+    }
+
     // --- The plan ----------------------------------------------------
     const io = buildIo(account.client, config.root, drive)
     const exportPlan = planExportPaths(drive, mirrorManifest, local)
@@ -642,6 +747,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       io,
       mergeOnly: mirrorManifest.rebase?.pending ?? false,
       driveWins: (mirrorManifest.rebase?.mergePolicy ?? 'local-wins') === 'drive-wins',
+      excludedFolders: excluded,
     })
 
     // --- Run it ------------------------------------------------------
@@ -651,6 +757,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       store: account.store,
       manifest: mirrorManifest,
       root: config.root,
+      mirrorName: config.name,
       checkpointEvery: 100,
       onCheckpoint: async () => {
         manifest.mirrors[config.name] = mirrorManifest
@@ -673,8 +780,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     counts.uploaded = result.uploaded
     counts.updated = result.replaced
     counts.downloaded = result.downloaded + result.exported
-    counts.trashed = result.trashed
-    counts.errors = result.errors.length
+    counts.trashed += result.trashed
+    counts.errors += result.errors.length
     reports.push(...result.reports)
     for (const err of result.errors) {
       note(deps.log, `${config.name}: ${err.relPath}: ${err.message}`, account.email)
@@ -698,7 +805,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     // absence the scan can vouch for — go to the trash as well. A rebase
     // performs no destructive action, so it skips this too.
     if (!(mirrorManifest.rebase?.pending ?? false)) {
-      const folderPlan = planDeletedFolders(drive.dirs, local)
+      const folderPlan = planDeletedFolders(drive.dirs, local, excluded)
       for (const trash of folderPlan) {
         try {
           await account.client.trash(trash.driveFolderId)
@@ -1057,6 +1164,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         mirrorCard.localRoot = config.root
         mirrorCard.drivePath = `My Drive/${config.drivePath}`
         mirrorCard.enabled = config.enabled
+        mirrorCard.excludedFolders = normalizeExcludedFolders(config.excludedFolders ?? [])
         const persisted = settings.mirrorState?.[config.name]
         if (persisted) {
           const hasZeroCounts =
@@ -1087,7 +1195,11 @@ export function createRunner(deps: RunnerDeps): Runner {
         }
         if (!config.enabled) {
           try {
-            const local = await scanLocal({ root: config.root, knownPaths: [] })
+            const local = await scanLocal({
+              root: config.root,
+              knownPaths: [],
+              excludedFolders: config.excludedFolders,
+            })
             mirrorCard.fileCount = local.recursiveCounts[''] ?? 0
             state.scanned.add(config.name)
           } catch {
@@ -1232,7 +1344,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       }
 
       try {
-        account.client.moveFolder(folderId, parentId, newName)
+        await account.client.moveFolder(folderId, parentId, newName)
       } catch (err) {
         return {
           ok: false,

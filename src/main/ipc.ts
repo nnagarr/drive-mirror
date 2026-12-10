@@ -34,6 +34,8 @@ export interface MirrorCard {
   note?: string
   /** Whether the check that stopped it can be overridden by the user. */
   canOverride?: boolean
+  /** Canonical subfolders excluded from this mirror's sync. */
+  excludedFolders?: string[]
 }
 
 /** A file that is waiting to be pulled back down to the disk. */
