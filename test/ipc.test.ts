@@ -16,6 +16,7 @@ import { registerIpc } from '../src/main/ipc'
 import { defaultAppSettings } from '../src/main/settings'
 import { defaultAccountSettings } from '../src/main/accountSettings'
 import type { IpcDeps } from '../src/main/ipc'
+import type { AccountSettings } from '../src/main/accountSettings'
 
 /**
  * Every channel the preload script exposes.
@@ -42,6 +43,7 @@ const PRELOAD_CHANNELS = [
   'drive-mirror:open-log-folder',
   'drive-mirror:show-manifest',
   'drive-mirror:choose-folder',
+  'drive-mirror:list-subfolders',
   'drive-mirror:app-icon',
   'drive-mirror:add-mirror',
   'drive-mirror:update-mirror',
@@ -125,6 +127,10 @@ function stubDeps(): IpcDeps {
     openLogFolder: async () => undefined,
     showManifest: async () => undefined,
     chooseFolder: async () => null,
+    listSubfolders: async (_mirrorRoot: string, _relPath?: string) => ({
+      ok: true,
+      folders: [],
+    }),
     appIcon: async () => '',
     resetConnection: async () => undefined,
     startFreshManifest: async () => undefined,
@@ -213,5 +219,211 @@ describe('the IPC surface', () => {
 
     const result = await handlers.get('drive-mirror:install-update')!(null)
     expect(result).toEqual({ ok: false, message: 'cannot install update while sync is in progress' })
+  })
+
+  it('delegates list-subfolders to the subfolder service', async () => {
+    const seen: Array<[string, string | undefined]> = []
+    const deps = stubDeps()
+    deps.listSubfolders = async (mirrorRoot: string, relPath?: string) => {
+      seen.push([mirrorRoot, relPath])
+      return {
+        ok: true,
+        folders: [{ name: 'Photos', relPath: 'photos', hasChildren: true }],
+      }
+    }
+    registerIpc(deps)
+
+    const result = await handlers.get('drive-mirror:list-subfolders')!(
+      null,
+      'D:\\Docs',
+      'Photos',
+    )
+
+    expect(seen).toEqual([['D:\\Docs', 'Photos']])
+    expect(result).toEqual({
+      ok: true,
+      folders: [{ name: 'Photos', relPath: 'photos', hasChildren: true }],
+    })
+  })
+
+  it('normalizes and saves excludedFolders on add-mirror and primes the runner', async () => {
+    const saved: Array<Partial<AccountSettings>> = []
+    const primed: string[] = []
+    const deps = stubDeps()
+    deps.saveAccountSettings = async (
+      _accountId: string,
+      patch: Partial<AccountSettings>,
+    ) => {
+      saved.push(patch)
+      return defaultAccountSettings()
+    }
+    deps.runner.prime = async (accountId: string) => {
+      primed.push(accountId)
+    }
+    registerIpc(deps)
+
+    const result = await handlers.get('drive-mirror:add-mirror')!(null, 'acc_test', {
+      name: 'Docs',
+      root: 'D:\\Docs',
+      drivePath: 'Docs',
+      excludedFolders: ['Node_Modules', 'build\\cache', 'BUILD\\CACHE'],
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(saved).toHaveLength(1)
+    expect(saved[0]?.mirrors).toEqual([
+      {
+        name: 'Docs',
+        root: 'D:\\Docs',
+        drivePath: 'Docs',
+        enabled: true,
+        excludedFolders: ['build/cache', 'node_modules'],
+      },
+    ])
+    expect(primed).toEqual(['acc_test'])
+  })
+
+  it('omits excludedFolders on add-mirror when none are given', async () => {
+    const saved: Array<Partial<AccountSettings>> = []
+    const deps = stubDeps()
+    deps.saveAccountSettings = async (
+      _accountId: string,
+      patch: Partial<AccountSettings>,
+    ) => {
+      saved.push(patch)
+      return defaultAccountSettings()
+    }
+    registerIpc(deps)
+
+    const result = await handlers.get('drive-mirror:add-mirror')!(null, 'acc_test', {
+      name: 'Docs',
+      root: 'D:\\Docs',
+      drivePath: 'Docs',
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(saved[0]?.mirrors?.[0]).not.toHaveProperty('excludedFolders')
+  })
+
+  it('updates excludedFolders without moving the Drive destination when drivePath is unchanged', async () => {
+    const saved: Array<Partial<AccountSettings>> = []
+    const moves: Array<[string, string, string]> = []
+    const primed: string[] = []
+    const deps = stubDeps()
+    deps.getAccountSettings = async () => ({
+      ...defaultAccountSettings(),
+      mirrors: [{ name: 'Docs', root: 'D:\\Docs', drivePath: 'Docs', enabled: true }],
+    })
+    deps.saveAccountSettings = async (
+      _accountId: string,
+      patch: Partial<AccountSettings>,
+    ) => {
+      saved.push(patch)
+      return defaultAccountSettings()
+    }
+    deps.runner.moveMirrorDestination = async (
+      accountId: string,
+      mirrorName: string,
+      drivePath: string,
+    ) => {
+      moves.push([accountId, mirrorName, drivePath])
+      return { ok: true }
+    }
+    deps.runner.prime = async (accountId: string) => {
+      primed.push(accountId)
+    }
+    registerIpc(deps)
+
+    const result = await handlers.get('drive-mirror:update-mirror')!(null, 'acc_test', {
+      name: 'Docs',
+      excludedFolders: ['Cache'],
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(moves).toEqual([])
+    expect(primed).toEqual(['acc_test'])
+    expect(saved[0]?.mirrors).toEqual([
+      {
+        name: 'Docs',
+        root: 'D:\\Docs',
+        drivePath: 'Docs',
+        enabled: true,
+        excludedFolders: ['cache'],
+      },
+    ])
+  })
+
+  it('omits excludedFolders on update-mirror when the new list is empty', async () => {
+    const saved: Array<Partial<AccountSettings>> = []
+    const deps = stubDeps()
+    deps.getAccountSettings = async () => ({
+      ...defaultAccountSettings(),
+      mirrors: [
+        {
+          name: 'Docs',
+          root: 'D:\\Docs',
+          drivePath: 'Docs',
+          enabled: true,
+          excludedFolders: ['cache'],
+        },
+      ],
+    })
+    deps.saveAccountSettings = async (
+      _accountId: string,
+      patch: Partial<AccountSettings>,
+    ) => {
+      saved.push(patch)
+      return defaultAccountSettings()
+    }
+    registerIpc(deps)
+
+    const result = await handlers.get('drive-mirror:update-mirror')!(null, 'acc_test', {
+      name: 'Docs',
+      excludedFolders: [],
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(saved[0]?.mirrors?.[0]).not.toHaveProperty('excludedFolders')
+    expect(saved[0]?.mirrors?.[0]?.drivePath).toBe('Docs')
+  })
+
+  it('moves the Drive destination on update-mirror when drivePath changes', async () => {
+    const saved: Array<Partial<AccountSettings>> = []
+    const moves: Array<[string, string, string]> = []
+    const primed: string[] = []
+    const deps = stubDeps()
+    deps.getAccountSettings = async () => ({
+      ...defaultAccountSettings(),
+      mirrors: [{ name: 'Docs', root: 'D:\\Docs', drivePath: 'Docs', enabled: true }],
+    })
+    deps.saveAccountSettings = async (
+      _accountId: string,
+      patch: Partial<AccountSettings>,
+    ) => {
+      saved.push(patch)
+      return defaultAccountSettings()
+    }
+    deps.runner.moveMirrorDestination = async (
+      accountId: string,
+      mirrorName: string,
+      drivePath: string,
+    ) => {
+      moves.push([accountId, mirrorName, drivePath])
+      return { ok: true }
+    }
+    deps.runner.prime = async (accountId: string) => {
+      primed.push(accountId)
+    }
+    registerIpc(deps)
+
+    const result = await handlers.get('drive-mirror:update-mirror')!(null, 'acc_test', {
+      name: 'Docs',
+      drivePath: 'Documents',
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(moves).toEqual([['acc_test', 'Docs', 'Documents']])
+    expect(primed).toEqual(['acc_test'])
+    expect(saved[0]?.mirrors?.[0]?.drivePath).toBe('Documents')
   })
 })

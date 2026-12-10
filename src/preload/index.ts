@@ -17,6 +17,7 @@ import type { AppEvent, AppState, RunSummary } from '../main/ipc'
 import type { AppSettings, ScheduleConfig } from '../main/settings'
 import type { AccountSettings } from '../main/accountSettings'
 import type { UpdateInfo } from '../main/updater'
+import type { ListSubfoldersResult } from '../main/subfolders'
 
 export interface DriveMirrorApi {
   getState(accountId?: string): Promise<AppState>
@@ -42,18 +43,22 @@ export interface DriveMirrorApi {
   showManifest(accountId?: string): Promise<void>
   /** Ask the user for a folder to mirror. */
   chooseFolder(): Promise<string | null>
+  /** The subfolders inside a mirror root, for the exclusion picker. */
+  listSubfolders(mirrorRoot: string, relPath?: string): Promise<ListSubfoldersResult>
   addMirror(
     config: {
       name: string
       root: string
       drivePath: string
+      excludedFolders?: string[]
     },
     accountId?: string,
   ): Promise<{ ok: true } | { ok: false; message: string }>
   updateMirror(
     config: {
       name: string
-      drivePath: string
+      drivePath?: string
+      excludedFolders?: string[]
     },
     accountId?: string,
   ): Promise<{ ok: true } | { ok: false; message: string }>
@@ -85,7 +90,7 @@ export interface DriveMirrorApi {
   getUpdateStatus(): Promise<UpdateInfo>
   checkForUpdates(): Promise<UpdateInfo>
   downloadUpdate(): Promise<void>
-  installUpdate(): Promise<void>
+  installUpdate(): Promise<{ ok: boolean; message?: string }>
   onEvent(cb: (event: AppEvent) => void): () => void
 }
 
@@ -118,12 +123,16 @@ const api: DriveMirrorApi = {
   openLogFolder: () => ipcRenderer.invoke('drive-mirror:open-log-folder'),
   showManifest: (accountId?: string) => ipcRenderer.invoke('drive-mirror:show-manifest', accountId),
   chooseFolder: () => ipcRenderer.invoke('drive-mirror:choose-folder'),
+  listSubfolders: (mirrorRoot: string, relPath?: string) =>
+    ipcRenderer.invoke('drive-mirror:list-subfolders', mirrorRoot, relPath),
   addMirror: (
-    config: { name: string; root: string; drivePath: string },
+    config: { name: string; root: string; drivePath: string; excludedFolders?: string[] },
     accountId?: string,
   ) => ipcRenderer.invoke('drive-mirror:add-mirror', accountId, config),
-  updateMirror: (config: { name: string; drivePath: string }, accountId?: string) =>
-    ipcRenderer.invoke('drive-mirror:update-mirror', accountId, config),
+  updateMirror: (
+    config: { name: string; drivePath?: string; excludedFolders?: string[] },
+    accountId?: string,
+  ) => ipcRenderer.invoke('drive-mirror:update-mirror', accountId, config),
   removeMirror: (name: string, accountId?: string) =>
     ipcRenderer.invoke('drive-mirror:remove-mirror', accountId, name),
   setMirrorEnabled: (name: string, enabled: boolean, accountId?: string) =>

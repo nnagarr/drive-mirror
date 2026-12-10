@@ -8,7 +8,7 @@
  */
 
 import { ipcMain, shell } from 'electron'
-import { validateMirror } from '../core/mirrorConfig'
+import { normalizeExcludedFolders, validateMirror } from '../core/mirrorConfig'
 import { isValidShape } from '../core/schedule'
 import type { Report } from '../core/types'
 import type { Runner } from './runner'
@@ -16,6 +16,7 @@ import type { AppSettings, ScheduleConfig } from './settings'
 import { defaultAccountSettings } from './accountSettings'
 import type { AccountSettings } from './accountSettings'
 import type { UpdateInfo, UpdateManager } from './updater'
+import type { ListSubfoldersResult } from './subfolders'
 
 /** What the interface shows for one mirror. */
 export interface MirrorCard {
@@ -122,6 +123,8 @@ export interface IpcDeps {
   appIcon(): Promise<string>
   /** Ask the user for a folder to mirror. */
   chooseFolder(): Promise<string | null>
+  /** The subfolders inside a mirror root, for the exclusion picker. */
+  listSubfolders(mirrorRoot: string, relPath?: string): Promise<ListSubfoldersResult>
   /** Forget the Google connection: the token, the client id and the secret. */
   resetConnection(): Promise<void>
   /** Archive the manifest and start a new one, for a different account. */
@@ -298,6 +301,11 @@ export function registerIpc(deps: IpcDeps): void {
 
   ipcMain.handle('drive-mirror:choose-folder', async () => deps.chooseFolder())
 
+  ipcMain.handle(
+    'drive-mirror:list-subfolders',
+    (_event, mirrorRoot: string, relPath?: string) => deps.listSubfolders(mirrorRoot, relPath),
+  )
+
   ipcMain.handle('drive-mirror:app-icon', async () => deps.appIcon())
 
   ipcMain.handle(
@@ -305,7 +313,7 @@ export function registerIpc(deps: IpcDeps): void {
     async (
       _event,
       accountId: string | undefined,
-      config: { name: string; root: string; drivePath: string },
+      config: { name: string; root: string; drivePath: string; excludedFolders?: string[] },
     ) => {
       const id = await accountOf(accountId)
       if (!id) return NO_ACCOUNT
@@ -321,16 +329,32 @@ export function registerIpc(deps: IpcDeps): void {
         (m) =>
           !(m.removedAt && m.name.toLowerCase() === config.name.toLowerCase()),
       )
+      const excludedFolders = normalizeExcludedFolders(config.excludedFolders ?? [])
       await deps.saveAccountSettings(id, {
-        mirrors: [...kept, { ...config, enabled: true }],
+        mirrors: [
+          ...kept,
+          {
+            name: config.name,
+            root: config.root,
+            drivePath: config.drivePath,
+            enabled: true,
+            ...(excludedFolders.length > 0 ? { excludedFolders } : {}),
+          },
+        ],
       })
+      // Fill in the new mirror's counts at once, without waiting for a sync.
+      void deps.runner.prime(id).catch(() => undefined)
       return { ok: true }
     },
   )
 
   ipcMain.handle(
     'drive-mirror:update-mirror',
-    async (_event, accountId: string | undefined, config: { name: string; drivePath: string }) => {
+    async (
+      _event,
+      accountId: string | undefined,
+      config: { name: string; drivePath?: string; excludedFolders?: string[] },
+    ) => {
       const id = await accountOf(accountId)
       if (!id) return NO_ACCOUNT
       const settings = await deps.getAccountSettings(id)
@@ -338,27 +362,41 @@ export function registerIpc(deps: IpcDeps): void {
       if (!existing) {
         return { ok: false, message: `There is no mirror called ${config.name}.` }
       }
+      const nextDrivePath = config.drivePath ?? existing.drivePath
       // The mirror itself is not a clash with itself.
       const problems = validateMirror(
-        { name: existing.name, root: existing.root, drivePath: config.drivePath },
+        { name: existing.name, root: existing.root, drivePath: nextDrivePath },
         settings.mirrors.filter((m) => m.name !== existing.name),
       )
       if (problems.length > 0) {
         return { ok: false, message: problems.map((p) => p.message).join(' ') }
       }
-      if (existing.drivePath !== config.drivePath) {
+      if (existing.drivePath !== nextDrivePath) {
         const moved = await deps.runner.moveMirrorDestination(
           id,
           existing.name,
-          config.drivePath,
+          nextDrivePath,
         )
         if (!moved.ok) return moved
       }
       await deps.saveAccountSettings(id, {
-        mirrors: settings.mirrors.map((m) =>
-          m.name === existing.name ? { ...m, drivePath: config.drivePath } : m,
-        ),
+        mirrors: settings.mirrors.map((m) => {
+          if (m.name !== existing.name) return m
+          const updated = { ...m, drivePath: nextDrivePath }
+          if (config.excludedFolders !== undefined) {
+            const excludedFolders = normalizeExcludedFolders(config.excludedFolders)
+            if (excludedFolders.length > 0) {
+              updated.excludedFolders = excludedFolders
+            } else {
+              delete updated.excludedFolders
+            }
+          }
+          return updated
+        }),
       })
+      // Refresh the counts and the mirror card at once, so the new
+      // exclusions show before the next sync runs.
+      await deps.runner.prime(id)
       return { ok: true }
     },
   )

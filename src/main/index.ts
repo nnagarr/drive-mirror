@@ -32,6 +32,7 @@ const { autoUpdater } = electronUpdater
 import { createUpdateManager, ElectronAutoUpdaterBackend } from './updater'
 import type { UpdateManager } from './updater'
 import { registerIpc } from './ipc'
+import { listSubfolders } from './subfolders'
 import { createMainWindow, appIconPath, showMainWindow } from './window'
 import { createAppTray } from './tray'
 import type { TrayLike } from './tray'
@@ -573,6 +574,7 @@ if (!syncOnce && !app.requestSingleInstanceLock()) {
 
     registerIpc({
       runner,
+      listSubfolders,
       getSettings: () => currentSettings(),
       saveSettings,
       getAccountSettings: (id: string) => accountSettingsFor(id),
