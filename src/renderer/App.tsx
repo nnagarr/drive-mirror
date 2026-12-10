@@ -446,7 +446,7 @@ export function App(): JSX.Element {
                 onSignIn={() => void connectAccount()}
                 onAddFolder={() => void addFolder()}
                 onPauseResume={(name, enabled) => void setEnabled(name, enabled)}
-                onOverride={(name) => void overrideSync(name)}
+                onOverride={() => void overrideSync()}
                 onSortOrderChange={(folderSortOrder) => {
                   setSettings((current) =>
                     current ? { ...current, folderSortOrder } : current,
@@ -538,6 +538,7 @@ export function App(): JSX.Element {
           <FolderDrawer
             mirror={mirror}
             isSyncing={mirror.status === 'syncing'}
+            anySyncing={state?.running ?? false}
             signedOut={signedOut}
             onClose={() => setDrawerFolder(null)}
             onSync={(name) => void sync(name)}
@@ -564,7 +565,7 @@ export function App(): JSX.Element {
             }
             onRemove={(name) => void removeMirror(name)}
             onDownload={(mirrorName, fileId) => void download(mirrorName, fileId)}
-            onOverride={(name) => void overrideSync(name)}
+            onOverride={() => void overrideSync()}
           />
         )
       })()}

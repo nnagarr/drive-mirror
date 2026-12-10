@@ -21,8 +21,10 @@ interface FolderDrawerProps {
   onEditExclusions: (name: string) => void
   onRemove: (name: string) => void
   onDownload: (mirrorName: string, fileId: string) => void
-  /** Approves a tripped guard and syncs the folder anyway. */
-  onOverride?: (name: string) => void
+  /** Whether any sync is currently running across the account. */
+  anySyncing?: boolean
+  /** Approves tripped guards and syncs all enabled folders anyway. */
+  onOverride?: (name?: string) => void
 }
 
 const disabledWhileSyncing = (isSyncing: boolean) => ({
@@ -33,6 +35,7 @@ const disabledWhileSyncing = (isSyncing: boolean) => ({
 export function FolderDrawer({
   mirror,
   isSyncing,
+  anySyncing = false,
   signedOut,
   onClose,
   onPauseResume,
@@ -146,11 +149,11 @@ export function FolderDrawer({
             <div className="drawer__section">
               <div className="drawer__section__label">What happened</div>
               <p className="drawer__hint">{stopped}</p>
-              {mirror.canOverride && onOverride && !isSyncing && !signedOut && (
+              {mirror.canOverride && onOverride && !isSyncing && !anySyncing && !signedOut && (
                 <button
                   type="button"
                   className="button button--danger"
-                  onClick={() => void onOverride(mirror.name)}
+                  onClick={() => void onOverride()}
                 >
                   Sync anyway
                 </button>
