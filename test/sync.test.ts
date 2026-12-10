@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mkdtemp, mkdir, writeFile, readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, basename } from 'node:path'
 import { executePlan } from '../src/core/sync'
 import type { ProgressEvent } from '../src/core/sync'
 import { emptyMirror } from '../src/core/manifest'
@@ -522,6 +522,84 @@ describe('executePlan', () => {
 
     const downloaded = box.client.calls.find((c) => c.op === 'download')
     expect(downloaded?.dest).toContain('Scene.PSD')
+  })
+
+  it('records journal entries under ExecutorContext.mirrorName when provided (e.g. Drive D for D:\\)', async () => {
+    const box = await sandbox()
+    await localFile(box.root, 'a.txt')
+    const p = plan([
+      {
+        action: { kind: 'upload', relPath: 'a.txt', localPath: 'a.txt', md5: 'm1', size: 11 },
+        ops: [
+          {
+            op: 'set-file',
+            path: 'a.txt',
+            entry: {
+              displayPath: 'a.txt',
+              driveFileId: '',
+              driveMd5: null,
+              driveModifiedTime: '',
+              driveMimeType: 'application/octet-stream',
+              exportMime: null,
+              localPath: 'a.txt',
+              localMd5: 'm1',
+              localSize: 11,
+              localMtimeMs: 1,
+            },
+          },
+        ],
+      },
+    ])
+
+    await executePlan(p, {
+      client: box.client,
+      store: box.store,
+      manifest: box.manifest,
+      root: box.root,
+      mirrorName: 'Drive D',
+    })
+
+    expect(box.store.journal.some((op) => op.op === 'change' && op.mirror === 'Drive D')).toBe(true)
+    expect(box.store.journal.some((op) => op.op === 'intent' && op.mirror === 'Drive D')).toBe(true)
+    expect(box.store.journal.some((op) => op.mirror === basename(box.root))).toBe(false)
+  })
+
+  it('defaults journal entries to basename(ctx.root) when mirrorName is omitted', async () => {
+    const box = await sandbox()
+    await localFile(box.root, 'a.txt')
+    const p = plan([
+      {
+        action: { kind: 'upload', relPath: 'a.txt', localPath: 'a.txt', md5: 'm1', size: 11 },
+        ops: [
+          {
+            op: 'set-file',
+            path: 'a.txt',
+            entry: {
+              displayPath: 'a.txt',
+              driveFileId: '',
+              driveMd5: null,
+              driveModifiedTime: '',
+              driveMimeType: 'application/octet-stream',
+              exportMime: null,
+              localPath: 'a.txt',
+              localMd5: 'm1',
+              localSize: 11,
+              localMtimeMs: 1,
+            },
+          },
+        ],
+      },
+    ])
+
+    await executePlan(p, {
+      client: box.client,
+      store: box.store,
+      manifest: box.manifest,
+      root: box.root,
+    })
+
+    expect(box.store.journal.some((op) => op.op === 'change' && op.mirror === basename(box.root))).toBe(true)
+    expect(box.store.journal.some((op) => op.op === 'intent' && op.mirror === basename(box.root))).toBe(true)
   })
 })
 

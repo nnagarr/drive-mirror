@@ -70,6 +70,11 @@ export interface ExecutorContext {
   manifest: MirrorManifest
   /** Absolute path of the mirror root on disk. */
   root: string
+  /**
+   * The mirror key used in the manifest/journal; defaults to
+   * `basename(ctx.root)` when omitted.
+   */
+  mirrorName?: string
   onProgress?: (event: ProgressEvent) => void
   /** Max concurrent operations for parallel phases (defaults to 6). */
   concurrency?: number
@@ -115,7 +120,7 @@ export async function executePlan(
     manifest: ctx.manifest,
   }
 
-  const mirrorName = basename(ctx.root)
+  const mirrorName = ctx.mirrorName ?? basename(ctx.root)
 
   // The steps that do something are the ones the progress bar counts.
   // The steps that only record are bookkeeping and are counted out.

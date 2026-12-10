@@ -79,4 +79,17 @@ describe('planDeletedFolders', () => {
       { relPath: 'photos', driveFolderId: 'DIR1' },
     ])
   })
+
+  it('skips excluded Drive folders and their descendants when planning deleted folders', () => {
+    const driveDirs = new Map([
+      ['cache', 'DIR_CACHE'],
+      ['cache/sub', 'DIR_SUB'],
+      ['gone', 'DIR_GONE'],
+    ])
+    const local = localTree()
+
+    expect(planDeletedFolders(driveDirs, local, ['cache'])).toEqual([
+      { relPath: 'gone', driveFolderId: 'DIR_GONE' },
+    ])
+  })
 })

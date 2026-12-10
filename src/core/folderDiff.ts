@@ -12,6 +12,7 @@
  */
 
 import type { LocalEntry, LocalTree } from './types'
+import { isExcludedPath, normalizeExcludedFolders } from './mirrorConfig'
 
 /** One Drive folder the mirror should move to the trash. */
 export interface FolderTrash {
@@ -27,6 +28,7 @@ export interface FolderTrash {
  * A folder is planned when:
  *
  * - the Drive tree holds it and the manifest knew its id, and
+ * - it is not an excluded folder or inside one, and
  * - the directory does not exist on disk now, and
  * - nothing under it could be misread: a directory that could not be
  *   read — anywhere in the subtree — makes the absence of this one
@@ -43,10 +45,13 @@ export interface FolderTrash {
 export function planDeletedFolders(
   driveDirs: Map<string, string>,
   local: Pick<LocalTree, 'dirs' | 'files' | 'unreadableDirs'>,
+  excludedFolders: readonly string[] = [],
 ): FolderTrash[] {
+  const excluded = normalizeExcludedFolders(excludedFolders)
   const trashes: FolderTrash[] = []
 
   for (const [dir, id] of driveDirs) {
+    if (excluded.length > 0 && isExcludedPath(dir, excluded)) continue
     if (local.dirs.has(dir)) continue
 
     // Anything unreadable in or under this directory means the scan

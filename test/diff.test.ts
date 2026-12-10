@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { diffMirror } from '../src/core/diff'
+import { diffMirror, matchRule } from '../src/core/diff'
 import { localTree, driveTree, mirrorManifest, diffIo, retired } from './helpers/fixtures'
 import type { DiffInput, SyncPlan } from '../src/core/diff'
 import type { DiffIo, SyncAction } from '../src/core/diff'
@@ -1020,5 +1020,52 @@ describe('diffMirror --- dispatch pre-gates', () => {
     })
 
     expect(kinds(p)).not.toContain('upload')
+  })
+})
+
+describe('diffMirror --- excluded folders', () => {
+  it('ignores local, Drive (including Google-native), and manifest paths inside excludedFolders', async () => {
+    const local = localTree({
+      'cache/a.txt': { state: 'present', md5: 'm1' },
+      'keep.txt': { state: 'present', md5: 'm2' },
+    })
+    const drive = driveTree([
+      { id: 'D1', name: 'b.txt', parentPath: 'cache' },
+      {
+        id: 'DN',
+        name: 'Budget',
+        parentPath: 'cache',
+        mimeType: 'application/vnd.google-apps.spreadsheet',
+      },
+    ])
+    const manifest = mirrorManifest({
+      'cache/c.txt': { driveFileId: 'D2' },
+    })
+    const input: DiffInput = {
+      local,
+      drive,
+      manifest,
+      io: diffIo({}, local),
+      mergeOnly: false,
+      driveWins: false,
+      excludedFolders: ['cache'],
+    }
+
+    expect(matchRule(input, 'cache/a.txt')).toEqual(['excluded'])
+    expect(matchRule(input, 'cache/b.txt')).toEqual(['excluded'])
+    expect(matchRule(input, 'cache/budget')).toEqual(['excluded'])
+    expect(matchRule(input, 'cache/c.txt')).toEqual(['excluded'])
+    expect(matchRule(input, 'keep.txt')).not.toEqual(['excluded'])
+
+    const p = await diffMirror(input)
+
+    expect(actions(p).filter((a) => a.relPath.startsWith('cache/'))).toEqual([])
+    expect(p.steps.filter((s) => s.report?.relPath.startsWith('cache/') ?? false)).toEqual([])
+    expect(
+      p.steps
+        .flatMap((s) => s.ops)
+        .filter((o) => 'path' in o && o.path.startsWith('cache/')),
+    ).toEqual([])
+    expect(actions(p).some((a) => a.relPath === 'keep.txt' && a.kind === 'upload')).toBe(true)
   })
 })

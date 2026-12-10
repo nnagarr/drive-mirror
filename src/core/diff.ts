@@ -32,6 +32,7 @@ import { canon } from './paths'
 import { buildIndexes } from './manifest'
 import { buildClaimIndex, planExportPaths } from './claims'
 import { exportInfoFor, isGoogleNativeMime } from './googleMime'
+import { isExcludedPath, normalizeExcludedFolders } from './mirrorConfig'
 import type {
   DiffIo,
   DriveFile,
@@ -99,6 +100,8 @@ export interface DiffInput {
   mergeOnly: boolean
   /** On a rebase the Drive copy wins. */
   driveWins: boolean
+  /** Mirror-relative subfolders to leave entirely alone. */
+  excludedFolders?: string[]
 }
 
 // Imported lazily to keep the type surface in one place.
@@ -113,6 +116,10 @@ import type { DriveTree, LocalTree } from './types'
  * its table shows up as a failing test.
  */
 export function matchRule(input: DiffInput, path: string): string[] {
+  if (input.excludedFolders?.length) {
+    const excluded = normalizeExcludedFolders(input.excludedFolders)
+    if (isExcludedPath(path, excluded)) return ['excluded']
+  }
   const { local, drive, manifest } = input
   const { retiredById } = buildIndexes(manifest)
   const exportPlan = planExportPaths(drive, manifest, local)
@@ -162,6 +169,7 @@ export function matchRule(input: DiffInput, path: string): string[] {
  */
 export async function diffMirror(input: DiffInput): Promise<SyncPlan> {
   const { local, drive, manifest } = input
+  const excluded = normalizeExcludedFolders(input.excludedFolders ?? [])
   const { retiredById } = buildIndexes(manifest)
 
   // The claim index tells the engine which local paths are already the local
@@ -185,6 +193,7 @@ export async function diffMirror(input: DiffInput): Promise<SyncPlan> {
   for (const path of Object.keys(manifest.files)) paths.add(path)
 
   for (const path of paths) {
+    if (excluded.length > 0 && isExcludedPath(path, excluded)) continue
     const localEntry: LocalEntry | undefined = local.files.get(path)
     const driveEntries: DriveFile[] | undefined = drive.files.get(path)
     const manifestEntry = manifest.files[path]
