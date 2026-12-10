@@ -6,6 +6,7 @@
  * skips the whole mirror rather than part of it.
  */
 
+import { normalizeExcludedFolders } from './mirrorConfig'
 import { canon } from './paths'
 import type { MirrorManifest, RetiredRecord } from './types'
 
@@ -74,6 +75,45 @@ export function checkCountDrop(
   }
 
   return hits
+}
+
+/**
+ * The last-sync counts with excluded subtrees removed.
+ *
+ * Excluding a folder that was previously backed up would otherwise look
+ * like a mass deletion: every ancestor's count drops by the excluded
+ * subtree's files. Subtracting those files from each ancestor (clamped
+ * at zero, in case the baseline is stale) keeps `checkCountDrop` from
+ * tripping on the exclusion itself, while still tripping if the
+ * remaining files drop by more than half.
+ */
+export function adjustCountsForExclusions(
+  lastCounts: Record<string, number>,
+  excludedFolders: readonly string[],
+): Record<string, number> {
+  const excluded = normalizeExcludedFolders(excludedFolders)
+  if (excluded.length === 0) return lastCounts
+
+  const adjusted: Record<string, number> = { ...lastCounts }
+  for (const ex of excluded) {
+    const removed = adjusted[ex] ?? 0
+    for (const k of Object.keys(adjusted)) {
+      if (k === ex || k.startsWith(ex + '/')) delete adjusted[k]
+    }
+    if (removed > 0) {
+      const parts = ex.split('/')
+      const ancestors: string[] = ['']
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        ancestors.push(parts.slice(0, i + 1).join('/'))
+      }
+      for (const ancestor of ancestors) {
+        if (ancestor in adjusted) {
+          adjusted[ancestor] = Math.max(0, adjusted[ancestor]! - removed)
+        }
+      }
+    }
+  }
+  return adjusted
 }
 
 /**

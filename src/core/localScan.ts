@@ -14,6 +14,7 @@
 import { readdir, lstat, stat } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import { join } from 'node:path'
+import { isExcludedPath, normalizeExcludedFolders } from './mirrorConfig'
 import { canon } from './paths'
 import type { LocalEntry, LocalTree } from './types'
 
@@ -22,6 +23,8 @@ export interface ScanOptions {
   root: string
   /** Canonical relative paths the manifest already knows about. */
   knownPaths: string[]
+  /** Mirror-relative folder paths to exclude from the scan. */
+  excludedFolders?: string[]
 }
 
 /** Errors that mean "we could not read this", not "this does not exist". */
@@ -55,6 +58,7 @@ function isUnder(child: string, parent: string): boolean {
  * directory is recorded as `unknown`, never as `absent`.
  */
 export async function scanLocal(opts: ScanOptions): Promise<LocalTree> {
+  const excluded = normalizeExcludedFolders(opts.excludedFolders ?? [])
   const files = new Map<string, LocalEntry>()
   const dirs = new Set<string>()
   const unreadableDirs = new Map<string, string>()
@@ -114,6 +118,7 @@ export async function scanLocal(opts: ScanOptions): Promise<LocalTree> {
       if (isLink) continue
 
       if (entry.isDirectory()) {
+        if (excluded.length > 0 && isExcludedPath(rel, excluded)) continue
         await walk(abs, rel)
         continue
       }
@@ -153,6 +158,7 @@ export async function scanLocal(opts: ScanOptions): Promise<LocalTree> {
   // Drive copies. The runner's Guard 1 skips a missing root anyway, but the
   // scanner must not be the thing that decides to delete data.
   for (const known of knownPaths) {
+    if (excluded.length > 0 && isExcludedPath(known, excluded)) continue
     if (files.has(known)) continue
     const blocked = blockedDirs.some((d) => isUnder(known, d))
     if (blocked) {

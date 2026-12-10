@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  adjustCountsForExclusions,
   checkCountDrop,
   checkVolumeFingerprint,
   rebaseMirror,
@@ -69,6 +70,59 @@ describe('checkCountDrop', () => {
     // With a threshold of one, the same directory losing two of three does
     // trip.
     expect(checkCountDrop({ renders: 3 }, { renders: 1 }, 1)).toHaveLength(1)
+  })
+})
+
+describe('adjustCountsForExclusions', () => {
+  it('adjusts lastCounts across ancestors when folders are excluded so large exclusions do not trip checkCountDrop', () => {
+    const lastCounts = { '': 100, src: 100, 'src/node_modules': 80, 'src/node_modules/pkg': 80 }
+    const adjusted = adjustCountsForExclusions(lastCounts, ['src/node_modules', 'src/node_modules/pkg'])
+    expect(adjusted).toEqual({ '': 20, src: 20 })
+    expect(checkCountDrop(adjusted, { '': 20, src: 20 }, 5)).toEqual([])
+    // Still trips if remaining files drop >50%
+    expect(checkCountDrop(adjusted, { '': 5, src: 5 }, 5).map((h) => h.dir).sort()).toEqual(['', 'src'])
+    // Original baseline is not mutated.
+    expect(lastCounts).toEqual({ '': 100, src: 100, 'src/node_modules': 80, 'src/node_modules/pkg': 80 })
+  })
+
+  it('clamps adjusted ancestor counts at zero when lastCounts are stale', () => {
+    const adjusted = adjustCountsForExclusions({ '': 5, sub: 10 }, ['sub'])
+    expect(adjusted).toEqual({ '': 0 })
+  })
+
+  it('handles nested and mixed-case/backslash exclusions without double-subtracting', () => {
+    const adjusted = adjustCountsForExclusions(
+      { '': 100, a: 90, 'a/b': 80, 'a/b/c': 80, keep: 10 },
+      ['A\\B', 'a/b/c'],
+    )
+    expect(adjusted).toEqual({ '': 20, a: 10, keep: 10 })
+  })
+
+  it('subtracts multiple distinct excluded subtrees from shared ancestors', () => {
+    const adjusted = adjustCountsForExclusions(
+      { '': 100, src: 80, 'src/a': 30, 'src/b': 40 },
+      ['src/a', 'src/b'],
+    )
+    expect(adjusted).toEqual({ '': 30, src: 10 })
+  })
+
+  it('returns lastCounts unchanged when there are no exclusions', () => {
+    const lastCounts = { '': 10, src: 4 }
+    expect(adjustCountsForExclusions(lastCounts, [])).toBe(lastCounts)
+    expect(adjustCountsForExclusions(lastCounts, ['', '../escape'])).toEqual(lastCounts)
+  })
+
+  it('leaves counts unchanged when the excluded folder has no baseline count', () => {
+    const adjusted = adjustCountsForExclusions(
+      { '': 10, gone: 5, 'gone/sub': 5, keep: 5 },
+      ['missing'],
+    )
+    expect(adjusted).toEqual({ '': 10, gone: 5, 'gone/sub': 5, keep: 5 })
+    // Descendant keys are still removed even when the excluded folder
+    // itself has no baseline entry (removed = 0, so ancestors unchanged).
+    expect(
+      adjustCountsForExclusions({ '': 10, 'gone/sub': 5 }, ['gone']),
+    ).toEqual({ '': 10 })
   })
 })
 

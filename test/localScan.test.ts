@@ -161,6 +161,80 @@ describe('scanLocal', () => {
     expect(tree.dirs.has(canon('dir/sub'))).toBe(true)
   })
 
+  it('skips excluded directories, omits them from counts/dirs, and does not mark knownPaths inside them as absent', async () => {
+    await mkdir(join(root, 'keep'), { recursive: true })
+    await mkdir(join(root, 'cache', 'nested'), { recursive: true })
+    await writeFile(join(root, 'keep', 'a.txt'), 'a')
+    await writeFile(join(root, 'cache', 'b.txt'), 'b')
+    await writeFile(join(root, 'cache', 'nested', 'c.txt'), 'c')
+
+    const tree = await scanLocal({
+      root,
+      knownPaths: [canon('keep/a.txt'), canon('cache/b.txt'), canon('cache/old.txt')],
+      excludedFolders: ['Cache'],
+    })
+
+    expect(tree.dirs.has('keep')).toBe(true)
+    expect(tree.dirs.has('cache')).toBe(false)
+    expect(tree.dirs.has('cache/nested')).toBe(false)
+    expect(tree.files.has('keep/a.txt')).toBe(true)
+    expect(tree.files.has('cache/b.txt')).toBe(false)
+    expect(tree.files.has('cache/old.txt')).toBe(false)
+    expect(tree.files.get('cache/b.txt')).toBeUndefined()
+    expect(tree.files.get('cache/old.txt')).toBeUndefined()
+    expect(tree.recursiveCounts['']).toBe(1)
+    expect(tree.recursiveCounts['cache']).toBeUndefined()
+    expect(tree.recursiveCounts['cache/nested']).toBeUndefined()
+  })
+
+  it('skips excluded directories specified with mixed case and backslashes', async () => {
+    await mkdir(join(root, 'src', 'node_modules', 'pkg'), { recursive: true })
+    await mkdir(join(root, 'src', 'keep'), { recursive: true })
+    await writeFile(join(root, 'src', 'main.txt'), 'm')
+    await writeFile(join(root, 'src', 'node_modules', 'pkg', 'index.js'), 'x')
+    await writeFile(join(root, 'src', 'keep', 'a.txt'), 'a')
+
+    const tree = await scanLocal({
+      root,
+      knownPaths: [
+        canon('src/node_modules/pkg/index.js'),
+        canon('src/node_modules/old.js'),
+        canon('SRC/KEEP/A.TXT'),
+      ],
+      excludedFolders: ['SRC\\Node_Modules'],
+    })
+
+    expect(tree.dirs.has('src')).toBe(true)
+    expect(tree.dirs.has('src/node_modules')).toBe(false)
+    expect(tree.dirs.has('src/node_modules/pkg')).toBe(false)
+    expect(tree.files.has('src/main.txt')).toBe(true)
+    expect(tree.files.has('src/node_modules/pkg/index.js')).toBe(false)
+    expect(tree.files.get('src/node_modules/pkg/index.js')).toBeUndefined()
+    expect(tree.files.get('src/node_modules/old.js')).toBeUndefined()
+    expect(tree.recursiveCounts['']).toBe(2)
+    expect(tree.recursiveCounts['src']).toBe(2)
+    expect(tree.recursiveCounts['src/node_modules']).toBeUndefined()
+    expect(tree.recursiveCounts['src/node_modules/pkg']).toBeUndefined()
+  })
+
+  it('does not exclude sibling directories that share a prefix with an excluded folder', async () => {
+    await mkdir(join(root, 'cache'), { recursive: true })
+    await mkdir(join(root, 'cache2'), { recursive: true })
+    await writeFile(join(root, 'cache', 'b.txt'), 'b')
+    await writeFile(join(root, 'cache2', 'a.txt'), 'a')
+
+    const tree = await scanLocal({
+      root,
+      knownPaths: [canon('cache/old.txt'), canon('cache2/a.txt')],
+      excludedFolders: ['cache'],
+    })
+
+    expect(tree.dirs.has('cache2')).toBe(true)
+    expect(tree.files.has('cache2/a.txt')).toBe(true)
+    expect(tree.files.get('cache/old.txt')).toBeUndefined()
+    expect(tree.recursiveCounts['cache2']).toBe(1)
+  })
+
   it('returns an empty tree for a missing root', async () => {
     const tree = await scanLocal({
       root: join(root, 'does-not-exist'),
