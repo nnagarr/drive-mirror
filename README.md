@@ -6,8 +6,9 @@ machine - or a lost laptop - still has your work.
 [![CI](https://github.com/nnagarr/drive-mirror/actions/workflows/ci.yml/badge.svg)](https://github.com/nnagarr/drive-mirror/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-You choose the folders. Each one is mirrored to a folder of your Drive, and
-the app can do it on a schedule - with the window open or closed.
+You choose the folders. Each one is mirrored to a folder under `My Drive`,
+and the app keeps them backed up manually or on a schedule while open or
+minimized to the system tray.
 
 Files are matched by their **full relative path**, never by their name alone.
 Two files called `final.psd` in different folders are two different files,
@@ -15,123 +16,169 @@ and the app never guesses which one it means.
 
 ## What it will not do
 
-- **It never permanently deletes anything from Drive.** A file you delete locally is moved
-  to the **Drive Trash**, where Google keeps it for thirty days and then
-  removes it for good. If you delete it by accident, it is still in the Drive
+- **It never permanently deletes anything from Drive.** A file or folder you
+  delete locally (or a previously synced subfolder you exclude) is moved to
+  the **Drive Trash**, where Google keeps it for thirty days before purging
+  it. If you remove something by accident, it remains recoverable in Drive
   Trash.
-- **It never overwrites a Google-native file.** A Google Doc, Sheet, Slide or
+- **It never overwrites a Google-native file.** A Google Doc, Sheet, Slide, or
   Drawing is never uploaded over and never trashed. The app keeps a local
-  *export* of it (`.pdf`, `.csv`, `.png`), which it can always regenerate.
+  *export* of it (`.pdf`, `.csv`, `.png`), which it can regenerate anytime.
 - **It never writes outside a folder you gave it.** Every run resolves the
-  Drive folder first and writes only inside it.
-- **It never keeps a copy of your files.** Nothing is stored locally: a file
-  that changes is replaced on Drive, and a file that is deleted goes to the
-  Drive Trash. The app holds no second copy of anything.
+  Drive destination folder first and writes only inside it.
+- **It never keeps a duplicate local copy.** Nothing is archived locally: a
+  file that changes replaces its Drive copy, and a file removed locally goes
+  to the Drive Trash.
+- **It never follows symbolic links or Windows junctions.** Links and
+  junctions are skipped during scanning and subfolder browsing so syncs stay
+  strictly inside each configured root.
 - **It never mixes two Google accounts.** Each account has its own folders,
-  its own schedule and its own file list, and one account's sign-in is never
+  schedule, manifest, and credentials, and one account's sign-in is never
   used with another account's manifest.
 
-> **Replacing a file is not reversible.** Drive keeps no history for ordinary
-> files, so the version that was on Drive before is gone once the new one
-> goes up. Edit carefully, or keep your own history.
+> **Replacing a file is not reversible.** Drive keeps no version history here
+> for ordinary files, so the previous version on Drive is overwritten once a
+> new one goes up.
 
-## Adding a folder
+## Adding and managing folders
 
-Press **Add folder** in the top bar or overview page, choose any folder on your computer,
-and give it a name. The Drive folder defaults to the same name under `My Drive`,
-and you can customize its destination path anytime.
+Press **+ Add folder** on the **Home** tab, pick a folder on your computer,
+review its destination path under `My Drive`, and optionally select any
+subfolders to exclude before saving.
 
-Folders cannot overlap: a folder nested inside another mirrored folder would be
-synced twice, so the app guards against it.
+- **Non-overlapping roots:** A folder nested inside (or containing) another
+  mirrored folder cannot be added, so files are never synced twice.
+- **Folder sorting and filtering:** **Home** provides filter tabs (**All**,
+  **Needs you**, **Paused**) and a sort selector (**Sort: A–Z** or
+  **Sort: Order added**, defaulting to alphabetical order across restarts).
+- **Folder drawer (`Edit` / `Review`):** Opens a side drawer for any folder to
+  change its Drive destination (moving the existing folder on Drive without
+  re-uploading files), edit excluded subfolders, **Pause** / **Resume**,
+  sync that folder individually, recover files restored from Drive Trash
+  (**Waiting to come back**), or **Remove folder**. Removing a mirror leaves
+  its copy in Google Drive untouched and keeps its history for 30 days in
+  case you re-add the same folder.
 
-A mirror can be **paused** (it keeps its history and is left alone by a
-scheduled run) or **removed**. Removing a mirror leaves the copy in your
-Drive exactly as it is.
+### Excluding subfolders
+
+Inside any mirrored folder, you can select specific subfolders to exclude
+using an expandable folder tree when adding a folder or anytime from its
+drawer:
+
+- Excluded folders are skipped during local scans, left untouched on disk,
+  and excluded from backed-up file counts.
+- Drive files are never downloaded or exported into an excluded folder.
+- When you exclude a subfolder that was already backed up to Drive, its Drive
+  folder moves to the **Drive Trash** on the next sync in one operation,
+  while the safety-guard baseline adjusts automatically so excluding large
+  folders does not trigger a false deletion warning.
+- If you un-exclude a subfolder later, its local files are backed up again on
+  the next sync.
 
 ## Setting up the Google side
 
-This is done once, by hand, in the Google Cloud console. The app guides you through these exact steps upon first launch or under **Settings > App Settings**:
+This is done once in the Google Cloud console. The app walks you through
+these steps on first launch (or under **Settings > This app**):
 
-1. Open the [Google Cloud Console](https://console.cloud.google.com/), create a project if you do not have one, and enable the **Google Drive API** for it.
-2. Open **APIs and Services > Credentials**, and create an **OAuth client ID**. Choose the **Desktop app** type. A web client will not work: the app signs in through a local loopback address on your machine.
-3. Open **OAuth consent screen** and set it to **In production** (or add your email under Test Users if kept in Testing mode). The app asks for the full Drive scope to reliably mirror your chosen folders.
-4. Copy the **Client ID** and the **Client Secret** into the app's setup wizard or **Settings** page.
+1. Open the [Google Cloud Console](https://console.cloud.google.com/), create
+   a project, and enable the **Google Drive API**.
+2. Open **APIs and Services > Credentials** and create an **OAuth client ID**
+   of type **Desktop app** (the app signs in via a local loopback listener on
+   `127.0.0.1`).
+3. Open **OAuth consent screen** and publish it to **In production** (leaving
+   it in Testing mode expires OAuth refresh tokens after 7 days; publishing
+   keeps your background sign-in active without needing Google verification
+   for personal use).
+4. Enter the **Client ID** and **Client Secret** in the setup wizard or
+   **Settings > This app**.
 
-The client secret is entered into the app and stored encrypted with DPAPI on
-this machine. **It is never written to the repository, and never leaves your
-computer** except to reach Google's token endpoint.
+The client secret is encrypted with Windows DPAPI on your machine. **It is
+never written to logs or the repository, and never leaves your computer**
+except to exchange and refresh tokens with Google.
 
-**You only do this once.** The client id identifies the app, not the person,
-so every Google account you connect uses the same one. A second account
-costs a sign-in, not another trip to the console.
+**You only do this once.** The same OAuth client works across every Google
+account you connect.
 
 ## Using it
 
-Open **Settings**, enter your Client ID and Client Secret, press **Connect an
-account**, and complete the sign-in in the browser window that opens. Then press
-**Sync now**.
+Open **Settings > This app**, save your Client ID and Client Secret, press
+**Connect an account**, and finish signing in through your browser.
 
-- **Sync now** syncs every folder that is enabled.
-- Individual folder actions allow syncing or pausing specific folders.
+- **Sync now** syncs every enabled folder for the active account.
+- **Sync anyway** appears when a safety check pauses a folder for losing
+  more than half its files; clicking it (from the Home banner or inside a
+  folder's drawer) runs across all enabled folders with that count-drop
+  protection bypassed for the run.
+- **Activity** shows the most recent run alongside the last 10 runs (persisted
+  across restarts), with per-file change logs and diagnostic reports.
 
-When nothing has changed, the app says so and stops quietly.
+When nothing has changed, the app says so and finishes quietly.
 
-## Running on a schedule
+## Running on a schedule & system tray
 
-**Settings > Running on a schedule** sets how often the app syncs automatically:
-every few hours, every day at a specific time, every few days, or once a week.
+**Settings > This account > Schedule** configures automatic backups:
+every few hours, every day at a chosen time, every few days, or once a week.
 
-There is **one** schedule and **one** way to run it:
-
-- **While the app is open** - an internal timer inside the app.
-- **Even when the app is closed** - the app registers a task with Windows Task Scheduler that
-  launches it in the background to do one sync and exit.
-
-Only one of the two is active at any time.
-
-> **A Windows task runs only while you are signed in.** The app's credentials
-> are encrypted with your Windows account, so a task running under a service
-> account could not read them.
+- **Background tray operation:** Closing the main window minimizes the app
+  to the Windows system tray so scheduled syncs keep running; use the tray
+  menu to open the window, trigger a sync, or quit.
+- **Start with Windows:** Under **Settings > This app**, enabling **Start
+  with Windows** launches the app hidden in the tray (`--hidden`) when you
+  sign in.
+- **Wake & startup catch-up:** If your PC was asleep, locked, or turned off
+  when a scheduled sync was due, the app detects the missed slot on wake or
+  startup, waits briefly for networking to settle (with automatic retries on
+  transient errors), runs the catch-up sync once, and notifies you via desktop
+  notifications when hidden.
+- **Window state persistence:** Window bounds, display placement, and
+  maximized state are saved and restored across launches.
 
 ## The four guards
 
-The app stops rather than act when something does not look right. Each guard
-skips the **whole** tree it applies to:
+The app stops rather than act when something looks wrong. Each guard protects
+the **whole** mirror it applies to:
 
-1. **The local folder is missing.** An unmounted drive looks like an
-   empty folder, which would otherwise mean "trash everything". If the folder
-   is not there, nothing happens.
-2. **The drive changed.** Windows reports the volume serial number of a
-   drive. If the drive is now a different disk - a reassigned letter, a swapped
-   drive, a USB stick - the app stops and asks you to approve the change.
-3. **Too many files disappeared.** If a folder held at least *N* files (5 by
-   default) and now holds fewer than half as many, the app stops and asks
-   whether you meant it.
-4. **The Drive folder is ambiguous.** If more than one folder on Drive has
-   the name of one of your mirrors, the app stops rather than guess which one
-   you meant.
+1. **The local folder is missing.** An unmounted or disconnected drive must
+   never look like an empty folder that deletes everything on Drive.
+2. **The drive volume changed.** Windows reports each volume's serial number
+   (`dev`). If a drive letter now points to a different physical disk, the app
+   stops until you approve a **Rebase** (merging Drive and local safely with
+   no destructive deletions).
+3. **Too many files disappeared.** If a directory held at least *N* files (5
+   by default, configurable under **Settings > This app**) and loses more than
+   half of them between syncs (or is wiped to zero), the app pauses that
+   mirror so you can review or click **Sync anyway**.
+4. **The Drive folder is ambiguous.** If more than one folder on Drive matches
+   a mirror's destination segment, the app stops rather than guess.
 
 ## Multiple Google accounts
 
-The app supports multiple Google accounts simultaneously. **Each account is isolated**:
-its own folders, schedule, file list, and sign-in credentials.
+Each Google account is completely isolated with its own mirrors, schedule,
+run history, manifest, and encrypted OAuth tokens:
 
-- **Connect another account** signs in to an additional Google account.
-- **Sign out** forgets the active sign-in while preserving folder configurations and manifest history.
-- **Remove this account** deletes the local ledger, manifest, and scheduled task for that account without touching local or Drive files.
+- **Connect an account** adds and activates another Google account from the
+  sidebar switcher or Settings.
+- **Sign out** clears the account's active token while keeping its folders,
+  schedule, and manifest intact.
+- **Remove this account** deletes the account's local configuration,
+  manifest, backups, and log entries without touching files on disk or on
+  Google Drive.
 
-Two accounts never sync at the same time: one waits for the other with an atomic run lock.
+Two accounts never write at the same time: an atomic process + file lock
+serializes concurrent runs (`sync.lock`).
 
 ## Where things are kept
 
 | What | Where |
 | --- | --- |
+| App settings | `%LOCALAPPDATA%\DriveMirror\settings.json` |
+| Encrypted OAuth credentials | `%LOCALAPPDATA%\DriveMirror\credentials.json` |
 | An account's folder | `%LOCALAPPDATA%\DriveMirror\accounts\<id>\` |
-| An account's manifest | `%LOCALAPPDATA%\DriveMirror\accounts\<id>\manifest.json` |
-| An account's sign-in | `%LOCALAPPDATA%\DriveMirror\accounts\<id>\tokens.json` |
-| Backups of the manifests | `%LOCALAPPDATA%\DriveMirror\backups\<address>\` |
-| Logs | `%LOCALAPPDATA%\DriveMirror\logs\app.log` |
-| Encrypted credentials | `%LOCALAPPDATA%\DriveMirror\credentials.json` |
+| An account's settings & history | `%LOCALAPPDATA%\DriveMirror\accounts\<id>\settings.json` |
+| An account's manifest & journal | `%LOCALAPPDATA%\DriveMirror\accounts\<id>\manifest.json` & `journal.ndjson` |
+| An account's encrypted sign-in | `%LOCALAPPDATA%\DriveMirror\accounts\<id>\tokens.json` |
+| Manifest backup copies | `%LOCALAPPDATA%\DriveMirror\backups\<address>\` |
+| Application logs | `%LOCALAPPDATA%\DriveMirror\logs\app.log` |
 
 ## Building it
 
@@ -139,39 +186,58 @@ Two accounts never sync at the same time: one waits for the other with an atomic
 npm install
 npm test          # the test suite
 npm run typecheck # both TypeScript projects
+npm run build     # build main, preload, and renderer bundles
 npm run dev       # run it from source
 npm run dist      # build the Windows installer into dist\
 ```
 
-The installer is built to `dist\Drive-Mirror-1.0.0-Setup.exe`.
-
+The installer is built to `dist\Drive-Mirror-<version>-Setup.exe`.
 
 ## Updates & Releases
 
-The application includes built-in auto-update checking:
-- **Automatic Checking**: When enabled in Settings, the app checks for new GitHub releases automatically on startup.
-- **On-Demand Checking**: You can manually click "Check for updates" under **Settings > This app**.
-- **In-App Notification**: An update banner appears when a new release is available or ready to install, allowing you to download and restart to apply the update seamlessly.
+The application includes built-in auto-updates via GitHub Releases:
+
+- **Automatic checks & downloads:** Configured under **Settings > This app**
+  (`Check for updates automatically on startup` and `Automatically download
+  updates when available`).
+- **In-app install:** An update card in the sidebar and under **Settings >
+  This app** shows download progress and lets you **Restart and install**
+  once downloaded (blocked if a sync is currently running).
 
 ### Publishing a Release
 
-Releases are automated via GitHub Actions:
-1. Bump the version in `package.json` (e.g. `"version": "1.0.1"`).
-2. Commit the change and push a version tag:
+Releases are automated via GitHub Actions (`.github/workflows/release.yml`):
+
+1. Bump the version, commit, and tag:
    ```bash
-   git tag v1.0.1
-   git push origin v1.0.1
+   npm version <version> -m "chore: release v%s"
+   git push origin main
+   git push origin v<version>
    ```
-3. GitHub Actions builds the Windows NSIS installer and publishes `Drive-Mirror-1.0.1-Setup.exe` and `latest.yml` to the GitHub Release. Installed apps detect the update and notify the user.
+2. GitHub Actions runs `typecheck`, `test`, and `electron-builder --win --publish always`,
+   publishing `Drive-Mirror-<version>-Setup.exe`, its `.blockmap`, and
+   `latest.yml` to the GitHub Release.
 
 ## Architecture & Code Layout
 
-- `src/core/` - Pure decision engine: diff calculation, guard evaluation, and manifest tracking. No Electron or network dependencies.
-- `src/drive/` - Google Drive API client, resumable chunked upload engine, and OAuth token lifecycle.
-- `src/main/` - Electron main process, IPC dispatch, Windows Task Scheduler integration, runner lifecycle, and DPAPI credential vault.
-- `src/preload/` - Secure IPC bridge with strict context isolation.
-- `src/renderer/` - React 19 UI with architectural zinc design tokens, overview drawer, activity feeds, and settings views.
-- `test/` - Full test suite including invariant exhaustiveness matrices over all diff states.
+- `src/core/` - Pure decision engine: diff calculation (`diff.ts`,
+  `folderDiff.ts`), local scanner (`localScan.ts`), exclusion & mirror rules
+  (`mirrorConfig.ts`), safety guards (`guards.ts`), manifest/journal storage
+  (`manifest.ts`), executor (`sync.ts`), and schedule math (`schedule.ts`). No
+  Electron or network dependencies.
+- `src/drive/` - Google Drive REST client, resumable chunked upload engine,
+  and OAuth token exchange/refresh.
+- `src/main/` - Electron main process, IPC dispatch (`ipc.ts`), sync runner
+  (`runner.ts`), safe subfolder listing (`subfolders.ts`), in-app scheduler &
+  wake monitor (`scheduler.ts`, `wakeMonitor.ts`), tray & window state (`tray.ts`,
+  `windowState.ts`), auto-updater (`updater.ts`), and DPAPI credential/token
+  stores.
+- `src/preload/` - Secure IPC bridge (`contextIsolation` + `sandbox`).
+- `src/renderer/` - React 19 UI with **Home**, **Activity**, and
+  **Settings** views, folder drawer, lazy-loaded exclusion tree picker, and
+  light/dark architectural zinc tokens.
+- `test/` - Full Vitest suite including invariant exhaustiveness matrices over
+  all diff states.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, and
 [SECURITY.md](SECURITY.md) for security policy and reporting.

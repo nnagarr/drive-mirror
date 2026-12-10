@@ -21,12 +21,18 @@ installation with the same care as the account itself.
   never displayed in the interface after it has been saved.
 - **The sign-in token is stored encrypted**, in
   `%LOCALAPPDATA%\DriveMirror\accounts\<id>\tokens.json`.
-- **The app never deletes anything from Drive.** A file removed locally is
-  moved to the Drive Trash, where Google keeps it for thirty days. There is
-  no code path in this repository that issues a `DELETE` request to Drive,
-  and the Drive client interface has no delete operation to call.
+- **The app never deletes anything from Drive.** A file or folder removed
+  locally (or a previously synced subfolder you exclude) is moved to the Drive
+  Trash, where Google keeps it for thirty days. There is no code path in this
+  repository that issues a `DELETE` request to Drive, and the Drive client
+  interface has no delete operation to call.
 - **The app writes only inside configured mirror folders.** Every run resolves
   the Drive folder first and writes only beneath it.
+- **Renderer isolation & path safety.** The renderer runs with
+  `contextIsolation` and `sandbox` enabled, communicating only through a fixed
+  preload bridge (`src/preload/index.ts`). Local subfolder browsing validates
+  paths strictly inside the mirror root (rejecting traversal and absolute
+  paths) and never follows symbolic links or Windows junctions.
 - **The client secret must never be committed.** `.gitignore` covers the
   usual file names, but the real protection is not putting it in a file at
   all. If a secret ever reaches the repository, rotate it in the Google
