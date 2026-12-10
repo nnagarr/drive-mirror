@@ -455,6 +455,15 @@ export function App(): JSX.Element {
                 onAddFolder={() => void addFolder()}
                 onPauseResume={(name, enabled) => void setEnabled(name, enabled)}
                 onOverride={(name) => void overrideSync(name)}
+                onSortOrderChange={(folderSortOrder) => {
+                  setSettings((current) =>
+                    current ? { ...current, folderSortOrder } : current,
+                  )
+                  void window.driveMirror
+                    .saveSettings({ folderSortOrder })
+                    .then(setSettings)
+                    .catch(() => undefined)
+                }}
               />
             )}
             {view === 'activity' && (

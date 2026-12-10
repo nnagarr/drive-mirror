@@ -1,5 +1,5 @@
 import type { AppState, MirrorCard, RunSummary } from '../main/ipc'
-import type { AppSettings } from '../main/settings'
+import type { AppSettings, FolderSortOrder } from '../main/settings'
 
 export type VerdictKind =
   | 'setup'
@@ -170,4 +170,14 @@ export function overridableMirror(
   if (running) return null
   if (guard && guard.canOverride) return guard.mirror
   return mirrors.find((m) => m.status === 'skipped' && m.canOverride)?.name ?? null
+}
+
+export function sortMirrors(
+  mirrors: MirrorCard[],
+  order: FolderSortOrder = 'alphabetical',
+): MirrorCard[] {
+  if (order === 'added') return [...mirrors]
+  return [...mirrors].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+  )
 }

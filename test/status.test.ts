@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { AppSettings, AccountSummary } from '../src/main/settings'
 import type { AppState, MirrorCard, RunSummary } from '../src/main/ipc'
-import { verdict, rowStatus, folderNeedsYou, overridableMirror } from '../src/renderer/status'
+import { verdict, rowStatus, folderNeedsYou, overridableMirror, sortMirrors } from '../src/renderer/status'
 
 const rt = () => '2 minutes ago'
 
@@ -338,5 +338,19 @@ describe('overridableMirror', () => {
         true,
       ),
     ).toBeNull()
+  })
+})
+
+describe('sortMirrors', () => {
+  it('sorts mirrors alphabetically (case-insensitive) by default without mutating the input', () => {
+    const input = [card({ name: 'zeta' }), card({ name: 'Alpha' }), card({ name: 'beta' })]
+    const sorted = sortMirrors(input)
+    expect(sorted.map((m) => m.name)).toEqual(['Alpha', 'beta', 'zeta'])
+    expect(input.map((m) => m.name)).toEqual(['zeta', 'Alpha', 'beta'])
+  })
+
+  it('preserves original order when order is added', () => {
+    const input = [card({ name: 'zeta' }), card({ name: 'Alpha' }), card({ name: 'beta' })]
+    expect(sortMirrors(input, 'added').map((m) => m.name)).toEqual(['zeta', 'Alpha', 'beta'])
   })
 })

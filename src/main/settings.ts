@@ -85,6 +85,8 @@ export interface AccountSummary extends AccountRecord {
   hasNotice: boolean
 }
 
+export type FolderSortOrder = 'alphabetical' | 'added'
+
 /** What the app is configured with. */
 export interface AppSettings {
   /**
@@ -114,6 +116,8 @@ export interface AppSettings {
   autoDownloadUpdates: boolean
   /** Last window bounds, position and maximized state. */
   windowState?: WindowState
+  /** How mirrored folders are ordered on Home. */
+  folderSortOrder?: FolderSortOrder
 }
 
 /** The encrypted credential file. */
@@ -150,6 +154,7 @@ export function defaultAppSettings(): AppSettings {
     pendingNotice: null,
     autoCheckUpdates: true,
     autoDownloadUpdates: true,
+    folderSortOrder: 'alphabetical',
   }
 }
 
@@ -313,6 +318,7 @@ function withDefaults(defaults: AppSettings, parsed: unknown): AppSettings {
     pendingNotice: mergeValue(defaults.pendingNotice, parsed.pendingNotice),
     autoCheckUpdates: mergeValue(defaults.autoCheckUpdates, parsed.autoCheckUpdates),
     autoDownloadUpdates: mergeValue(defaults.autoDownloadUpdates, parsed.autoDownloadUpdates),
+    folderSortOrder: parsed.folderSortOrder === 'added' ? 'added' : 'alphabetical',
     windowState: (() => {
       const ws = isPlainObject(parsed.windowState) ? parsed.windowState : undefined
       if (ws && typeof ws.width === 'number' && typeof ws.height === 'number') {

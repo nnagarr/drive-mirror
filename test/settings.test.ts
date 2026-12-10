@@ -162,4 +162,18 @@ describe('the settings store', () => {
     const updated = await store.read()
     expect(updated.windowState).toEqual(windowState)
   })
+
+  it('defaults folderSortOrder to alphabetical, persists added, and falls back on invalid values', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dm-settings-'))
+    const file = join(dir, 'settings.json')
+    const store = createSettingsStore(file)
+
+    expect((await store.read()).folderSortOrder).toBe('alphabetical')
+
+    await store.patch({ folderSortOrder: 'added' })
+    expect((await store.read()).folderSortOrder).toBe('added')
+
+    await writeFile(file, JSON.stringify({ folderSortOrder: 'random' }), 'utf8')
+    expect((await store.read()).folderSortOrder).toBe('alphabetical')
+  })
 })

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
 import type { JSX } from 'react'
 import type { AppState, RunSummary } from '../../../main/ipc'
-import type { AppSettings } from '../../../main/settings'
-import { folderNeedsYou, overridableMirror, verdict } from '../../status'
+import type { AppSettings, FolderSortOrder } from '../../../main/settings'
+import { folderNeedsYou, overridableMirror, sortMirrors, verdict } from '../../status'
 import { Verdict } from './Verdict'
 import { FolderList } from './FolderList'
 import { LastRun } from './LastRun'
@@ -42,6 +42,7 @@ interface OverviewProps {
   onPauseResume?: (name: string, enabled: boolean) => void
   /** Approves a tripped guard for one folder and syncs it anyway. */
   onOverride?: (name: string) => void
+  onSortOrderChange?: (order: FolderSortOrder) => void
 }
 
 export function Overview({
@@ -62,6 +63,7 @@ export function Overview({
   onAddFolder,
   onPauseResume,
   onOverride,
+  onSortOrderChange,
 }: OverviewProps): JSX.Element {
   const v = useMemo(
     () =>
@@ -93,6 +95,11 @@ export function Overview({
       : activeFilter === 'paused'
         ? mirrors.filter((m) => !m.enabled)
         : mirrors
+  const sortOrder: FolderSortOrder = settings?.folderSortOrder ?? 'alphabetical'
+  const sortedMirrors = useMemo(
+    () => sortMirrors(visibleMirrors, sortOrder),
+    [visibleMirrors, sortOrder],
+  )
   const overrideTarget = overridableMirror(
     mirrors,
     guard,
@@ -204,9 +211,22 @@ export function Overview({
               Paused
             </button>
           )}
-          <button type="button" className="button button--sage filter-tab__add" onClick={onAddFolder}>
-            + Add folder
-          </button>
+          <div className="overview__filters-actions">
+            <select
+              className="overview__sort"
+              aria-label="Sort folders"
+              value={sortOrder}
+              onChange={(event) =>
+                onSortOrderChange?.(event.target.value as FolderSortOrder)
+              }
+            >
+              <option value="alphabetical">Sort: A–Z</option>
+              <option value="added">Sort: Order added</option>
+            </select>
+            <button type="button" className="button button--sage" onClick={onAddFolder}>
+              + Add folder
+            </button>
+          </div>
         </div>
       )}
 
@@ -223,7 +243,7 @@ export function Overview({
           />
         ) : (
           <FolderList
-            mirrors={visibleMirrors}
+            mirrors={sortedMirrors}
             onSync={onSync}
             onEdit={onEdit}
             onPauseResume={onPauseResume}
