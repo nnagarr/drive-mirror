@@ -16,6 +16,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { writeAtomic } from '../core/atomic'
 import { accountDir, accountSettingsPath } from './accountPaths'
 import { mergeValue } from './settings'
+import { normalizeExcludedFolders } from '../core/mirrorConfig'
 import type { MirrorConfig } from '../core/mirrorConfig'
 import type { ScheduleConfig } from './settings'
 import type { RunSummary } from './ipc'
@@ -132,7 +133,7 @@ export function createAccountSettingsStore(root: string): AccountSettingsStore {
       }
     }
     return {
-      mirrors: mergeValue(defaults.mirrors, file.mirrors),
+      mirrors: readAccountMirrors(file.mirrors),
       schedule: mergeValue(defaults.schedule, file.schedule),
       pendingNotice: mergeValue(defaults.pendingNotice, file.pendingNotice),
       lastRun,
@@ -160,6 +161,40 @@ export function createAccountSettingsStore(root: string): AccountSettingsStore {
       }
     },
   }
+}
+
+/**
+ * The mirrors the file names, skipping any that cannot be used.
+ *
+ * A hand-edited file must not hand the app a mirror it cannot work with,
+ * so an entry that is not an object, or that has no name or no root, is
+ * dropped. The excluded folders are normalised the same way settings the
+ * app writes itself are, and the field is carried only when something
+ * survives: an empty list is the absence of exclusions, not a setting.
+ */
+function readAccountMirrors(value: unknown): MirrorConfig[] {
+  if (!Array.isArray(value)) return []
+  const mirrors: MirrorConfig[] = []
+  for (const entry of value) {
+    if (!isPlainObject(entry)) continue
+    if (typeof entry.name !== 'string' || entry.name.length === 0) continue
+    if (typeof entry.root !== 'string' || entry.root.length === 0) continue
+    const mirror: MirrorConfig = {
+      name: entry.name,
+      root: entry.root,
+      drivePath: typeof entry.drivePath === 'string' ? entry.drivePath : entry.name,
+      enabled: entry.enabled === true,
+    }
+    if (typeof entry.removedAt === 'string') mirror.removedAt = entry.removedAt
+    if (Array.isArray(entry.excludedFolders)) {
+      const excludedFolders = normalizeExcludedFolders(
+        entry.excludedFolders.filter((item): item is string => typeof item === 'string'),
+      )
+      if (excludedFolders.length > 0) mirror.excludedFolders = excludedFolders
+    }
+    mirrors.push(mirror)
+  }
+  return mirrors
 }
 
 /** True for a plain object that is neither null nor an array. */

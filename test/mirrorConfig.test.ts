@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isExcludedPath,
   isValidDrivePath,
   isValidMirrorName,
   mirrorConfigsFromManifest,
+  normalizeExcludedFolders,
   overlaps,
   suggestDrivePath,
   validateMirror,
@@ -193,5 +195,40 @@ describe('mirror configuration', () => {
     const manifest = emptyManifest()
     manifest.mirrors.Broken = { root: '', lastCounts: {}, rebase: null, dirs: {}, files: {}, retired: {} }
     expect(mirrorConfigsFromManifest(manifest)).toEqual([])
+  })
+
+  it('normalizes, deduplicates, sorts, and collapses nested excluded folders', () => {
+    expect(
+      normalizeExcludedFolders([
+        'Build\\Cache\\',
+        '/node_modules/',
+        'a/b/c',
+        'A',
+        '',
+        '.',
+        '../escape',
+        'bad:name',
+        'NODE_MODULES',
+      ]),
+    ).toEqual(['a', 'build/cache', 'node_modules'])
+  })
+
+  it('rejects excluded folders with an invalid segment', () => {
+    expect(normalizeExcludedFolders(['a//b', 'keep '])).toEqual([])
+    expect(normalizeExcludedFolders(['keep.'])).toEqual([])
+    expect(normalizeExcludedFolders(['a/./b', 'a/../b'])).toEqual([])
+    expect(normalizeExcludedFolders(['bad|name', 'bad\tname'])).toEqual([])
+    expect(normalizeExcludedFolders(['a/b', 'A'])).toEqual(['a'])
+  })
+
+  it('matches exact excluded folders and their descendants, never sibling prefixes or root', () => {
+    const excluded = ['cache', 'src/temp']
+    expect(isExcludedPath('', excluded)).toBe(false)
+    expect(isExcludedPath('cache/file.bin', [])).toBe(false)
+    expect(isExcludedPath('Cache', excluded)).toBe(true)
+    expect(isExcludedPath('cache/sub/file.bin', excluded)).toBe(true)
+    expect(isExcludedPath('cache2/file.bin', excluded)).toBe(false)
+    expect(isExcludedPath('src/TEMP/x.txt', excluded)).toBe(true)
+    expect(isExcludedPath('src/temporary/x.txt', excluded)).toBe(false)
   })
 })

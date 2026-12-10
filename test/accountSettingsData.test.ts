@@ -114,6 +114,32 @@ describe('account settings data-honesty fields', () => {
     await rm(root, { recursive: true, force: true })
   })
 
+  it('sanitizes mirror configs and normalizes excludedFolders on read', async () => {
+    const root = await tempRoot()
+    await mkdir(accountDir(root, 'acc_x'), { recursive: true })
+    await writeFile(
+      accountSettingsPath(root, 'acc_x'),
+      JSON.stringify({
+        ...defaultAccountSettings(),
+        mirrors: [
+          { name: 'Docs', root: 'D:\\Docs', drivePath: 'Docs', enabled: true, excludedFolders: ['Cache\\Sub', 'cache', 123] },
+          { name: '', root: 'D:\\Bad' },
+          { name: 'Notes', root: 'D:\\Notes', excludedFolders: [123, '..', 'a//b'] },
+          { name: 'NoRoot' },
+          'junk',
+          null,
+        ],
+      }),
+      'utf8',
+    )
+    const s = await createAccountSettingsStore(root).read('acc_x')
+    expect(s.mirrors).toEqual([
+      { name: 'Docs', root: 'D:\\Docs', drivePath: 'Docs', enabled: true, excludedFolders: ['cache'] },
+      { name: 'Notes', root: 'D:\\Notes', drivePath: 'Notes', enabled: false },
+    ])
+    await rm(root, { recursive: true, force: true })
+  })
+
   it('drops a lastRun that is not a RunSummary', async () => {
     const root = await tempRoot()
     await mkdir(accountDir(root, 'acc_x'), { recursive: true })

@@ -16,6 +16,7 @@
  * Node; it only knows the manifest's shape.
  */
 
+import { canon } from './paths'
 import type { Manifest } from './types'
 
 /** One of the trees the user mirrors. */
@@ -30,6 +31,11 @@ export interface MirrorConfig {
   enabled: boolean
   /** ISO timestamp. Set when the mirror is removed. */
   removedAt?: string
+  /**
+   * Canonical mirror-relative paths of subfolders to exclude from syncing,
+   * e.g. `"node_modules"` or `"build/cache"`.
+   */
+  excludedFolders?: string[]
 }
 
 /** One thing that is wrong with a candidate mirror. */
@@ -119,6 +125,79 @@ export function overlaps(rootA: string, rootB: string): boolean {
   const b = normaliseRoot(rootB)
   if (a === b) return true
   return a.startsWith(b + '/') || b.startsWith(a + '/')
+}
+
+/**
+ * The excluded folders, canonicalised and without redundancy.
+ *
+ * Each entry is read as a mirror-relative path: the separators are
+ * normalised and the leading and trailing separators dropped, so
+ * `"/Node_Modules/"` and `"build\\cache"` name the same folders however
+ * they were spelled. An entry that is empty, or that holds a segment
+ * Windows cannot hold - empty, `.` or `..`, a forbidden character, a
+ * control character, or a trailing space or dot - names no folder inside
+ * the mirror, so it is dropped rather than trusted. The survivors are
+ * canonicalised with `canon()`, deduplicated and sorted, and a folder
+ * inside another excluded folder is dropped: the parent already excludes
+ * everything under it, so carrying the child would only say the same
+ * thing twice.
+ */
+export function normalizeExcludedFolders(paths: readonly string[]): string[] {
+  const canonical: string[] = []
+  for (const entry of paths) {
+    const forward = entry.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (forward.length === 0) continue
+    let usable = true
+    for (const segment of forward.split('/')) {
+      if (segment === '' || segment === '.' || segment === '..') {
+        usable = false
+        break
+      }
+      if (ILLEGAL_SEGMENT_CHARS.test(segment)) {
+        usable = false
+        break
+      }
+      if (CONTROL_CHARS.test(segment)) {
+        usable = false
+        break
+      }
+      if (segment.endsWith(' ') || segment.endsWith('.')) {
+        usable = false
+        break
+      }
+    }
+    if (!usable) continue
+    canonical.push(canon(forward))
+  }
+  const unique = [...new Set(canonical)]
+  unique.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  return unique.filter(
+    (path) => !unique.some((parent) => parent !== path && path.startsWith(parent + '/')),
+  )
+}
+
+/**
+ * True when `relPath` is an excluded folder or sits inside one.
+ *
+ * The mirror root itself is never excluded - `''` names the whole mirror,
+ * and excluding it would exclude the mirror. Both sides are canonicalised
+ * before they are compared, so the check does not depend on how either
+ * path was spelled. A sibling whose name merely begins with an excluded
+ * folder's name (`cache2` beside `cache`) is not inside it: the descendant
+ * test requires the separator after the excluded path.
+ */
+export function isExcludedPath(
+  relPath: string,
+  excludedFolders: readonly string[],
+): boolean {
+  const rel = canon(relPath).replace(/^\/+|\/+$/g, '')
+  if (rel === '' || excludedFolders.length === 0) return false
+  for (const ex of excludedFolders) {
+    const c = canon(ex).replace(/^\/+|\/+$/g, '')
+    if (c === '') continue
+    if (rel === c || rel.startsWith(c + '/')) return true
+  }
+  return false
 }
 
 /**
