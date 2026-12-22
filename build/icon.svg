@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Continuous superellipse-inspired rounded square tile -->
+    <path id="tile" d="M 256,0
+      C 402,0 452,0 482,30
+      C 512,60 512,110 512,256
+      C 512,402 512,452 482,482
+      C 452,512 402,512 256,512
+      C 110,512 60,512 30,482
+      C 0,452 0,402 0,256
+      C 0,110 0,60 30,30
+      C 60,0 110,0 256,0 Z" />
+
+    <!-- Deep architectural Zinc gradient matching src/renderer/styles/tokens.css -->
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#27272E" />
+      <stop offset="50%" stop-color="#18181D" />
+      <stop offset="100%" stop-color="#101014" />
+    </linearGradient>
+
+    <!-- Crisp subtle inner rim highlight so the tile reads cleanly on dark & light taskbars -->
+    <linearGradient id="rim-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24" />
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08" />
+    </linearGradient>
+
+    <!-- Tech Blue cloud folder gradient (#60A5FA -> #3B82F6 -> #2563EB) -->
+    <linearGradient id="blue-folder-grad" x1="0%" y1="0%" x2="15%" y2="100%">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="55%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+
+    <!-- Local White folder subtle sheen -->
+    <linearGradient id="white-folder-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F0F1F4" />
+    </linearGradient>
+
+    <!-- Subtle ambient radial glow behind the blue cloud folder -->
+    <radialGradient id="ambient" cx="65%" cy="35%" r="55%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#101014" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Clean geometric folder silhouette (238 x 194) -->
+    <path id="folder-shape" d="
+      M 0,32
+      C 0,14 14,0 32,0
+      L 74,0
+      C 84,0 91,4 98,11
+      L 111,24
+      C 116,29 122,31 129,31
+      L 206,31
+      C 224,31 238,45 238,63
+      L 238,162
+      C 238,180 224,194 206,194
+      L 32,194
+      C 14,194 0,180 0,162
+      Z" />
+
+    <!-- Mask cutting a clean gap around the front folder from the back blue folder -->
+    <mask id="blue-cutout">
+      <rect x="0" y="0" width="512" height="512" fill="#FFFFFF" />
+      <use href="#folder-shape" transform="translate(80, 210)" fill="#000000" stroke="#000000" stroke-width="28" stroke-linejoin="round" />
+    </mask>
+
+    <!-- Mask carving the crisp curved upward sync arrow into the white folder -->
+    <mask id="white-arrow-cutout">
+      <rect x="0" y="0" width="512" height="512" fill="#FFFFFF" />
+      <!-- Curved shaft from right gap into the white folder pointing up -->
+      <path d="M 326,336 L 280,336 Q 248,336 248,304 L 248,282"
+            fill="none" stroke="#000000" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" />
+      <!-- Upward chevron arrowhead with balanced breathing room below top edge -->
+      <path d="M 222,302 L 248,274 L 274,302"
+            fill="none" stroke="#000000" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" />
+    </mask>
+
+    <!-- Subtle top edge highlight on blue folder -->
+    <linearGradient id="blue-edge" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#BFDBFE" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#1D4ED8" stop-opacity="0" />
+    </linearGradient>
+
+    <clipPath id="tile-clip">
+      <use href="#tile" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile-clip)">
+    <!-- Base Zinc rounded square -->
+    <use href="#tile" fill="url(#bg-grad)" />
+
+    <!-- Soft ambient glow behind cloud folder -->
+    <rect x="0" y="0" width="512" height="512" fill="url(#ambient)" />
+
+    <!-- Back (Cloud / Drive) blue folder with crisp cutout behind front folder -->
+    <g mask="url(#blue-cutout)">
+      <use href="#folder-shape" transform="translate(194, 102)" fill="url(#blue-folder-grad)" />
+      <use href="#folder-shape" transform="translate(194, 102)" fill="none" stroke="url(#blue-edge)" stroke-width="3" />
+    </g>
+
+    <!-- Front (Local) white folder with carved upward sync arrow -->
+    <g mask="url(#white-arrow-cutout)">
+      <use href="#folder-shape" transform="translate(80, 210)" fill="url(#white-folder-grad)" />
+    </g>
+
+    <!-- Crisp inner rim highlight around tile perimeter -->
+    <use href="#tile" fill="none" stroke="url(#rim-grad)" stroke-width="6" />
+  </g>
+</svg>
